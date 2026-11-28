@@ -1,0 +1,14 @@
+{
+  "system": "FinPilot Old Baseline (Pre-RAG Rewrite - BM25 Keyword Matching)",
+  "date": "2026-10-20",
+  "total_queries": 18,
+  "answerable_count": 15,
+  "unanswerable_count": 3,
+  "hit@1": 53.33,
+  "hit@3": 66.67,
+  "hit@5": 73.33,
+  "mrr": 0.5824,
+  "refusal_accuracy": 33.33,
+  "answer_correctness": 58.0,
+  "notes": "Legacy baseline evaluated using keyword search without dense HNSW vector embeddings, without RRF fusion, and without cross-encoder reranking."
+}

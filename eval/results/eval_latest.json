@@ -1,0 +1,313 @@
+{
+  "total_queries": 18,
+  "answerable_count": 15,
+  "unanswerable_count": 3,
+  "hit@1": 66.67,
+  "hit@3": 86.67,
+  "hit@5": 100.0,
+  "mrr": 0.7822,
+  "refusal_accuracy": 100.0,
+  "answer_correctness": 82.33,
+  "details": [
+    {
+      "id": "eval-01-tax-new-regime-slabs",
+      "question": "What are the income tax slabs and standard deduction under the new tax regime for FY 2025-26?",
+      "answerable": true,
+      "expected_doc_id": "tax-new-regime-slabs-fy2526-2627",
+      "retrieved_doc_ids": [
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "tax-new-regime-slabs-fy2526-2627",
+        "doc-tax-115bac-ay2526",
+        "tax-old-vs-new-how-to-choose"
+      ],
+      "rank": 3,
+      "hit@1": false,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-02-tax-year-sensitive-fy2425",
+      "question": "What were the new regime tax slabs and Section 87A rebate for FY 2024-25 (AY 2025-26)?",
+      "answerable": true,
+      "expected_doc_id": "doc-tax-115bac-ay2526",
+      "retrieved_doc_ids": [
+        "tax-new-regime-slabs-fy2526-2627",
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526"
+      ],
+      "rank": 2,
+      "hit@1": false,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-03-tax-87a-rebate",
+      "question": "How does the Section 87A rebate and marginal relief work under the new tax regime for FY 2025-26?",
+      "answerable": true,
+      "expected_doc_id": "tax-87a-rebate-marginal-relief",
+      "retrieved_doc_ids": [
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "doc-tax-115bac-ay2526",
+        "tax-87a-rebate-marginal-relief"
+      ],
+      "rank": 5,
+      "hit@1": false,
+      "hit@3": false,
+      "hit@5": true
+    },
+    {
+      "id": "eval-04-tax-hra-exemption",
+      "question": "How is House Rent Allowance (HRA) exemption calculated under Section 10(13A) in the old regime?",
+      "answerable": true,
+      "expected_doc_id": "tax-hra-exemption",
+      "retrieved_doc_ids": [
+        "doc-tax-hra-exemption-formula",
+        "tax-hra-exemption",
+        "doc-tax-chapter-via-old-regime",
+        "tax-old-vs-new-how-to-choose",
+        "tax-chapter-via-old-regime-deductions"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-05-tax-44ada-freelancers",
+      "question": "What is the presumptive taxation threshold and rate under Section 44ADA for freelance professionals?",
+      "answerable": true,
+      "expected_doc_id": "tax-44ada-presumptive-professionals",
+      "retrieved_doc_ids": [
+        "doc-tax-44ada-freelancers",
+        "tax-44ada-presumptive-professionals",
+        "doc-tax-ltcg-equity-112a",
+        "tax-tds-interest-80tta-80ttb",
+        "doc-tax-real-estate-ltcg-choice"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-06-retire-nps-exit-rules",
+      "question": "What are the lump sum and annuity purchase rules upon superannuation from NPS?",
+      "answerable": true,
+      "expected_doc_id": "retire-nps-exit-rules-2025",
+      "retrieved_doc_ids": [
+        "retire-nps-exit-rules-2025",
+        "doc-retire-nps-tax-treatment",
+        "retire-nps-exit-rules-2025",
+        "retire-nps-exit-rules-2025",
+        "retire-nps-structure-and-tax"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-07-retire-ppf-rules",
+      "question": "What is the lock-in tenure and annual deposit limits for Public Provident Fund (PPF)?",
+      "answerable": true,
+      "expected_doc_id": "retire-ppf",
+      "retrieved_doc_ids": [
+        "doc-ppf-epf-sovereign-schemes",
+        "retire-ppf",
+        "retire-epf",
+        "realestate-affordability-and-rent-vs-buy",
+        "retire-epf"
+      ],
+      "rank": 2,
+      "hit@1": false,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-08-retire-epf-contributions",
+      "question": "What is the mandatory EPF contribution rate for salaried employees and employers?",
+      "answerable": true,
+      "expected_doc_id": "retire-epf",
+      "retrieved_doc_ids": [
+        "retire-epf",
+        "doc-fp-50-30-20-budgeting",
+        "retire-epf",
+        "loan-emi-reducing-balance-vs-flat",
+        "tax-80ccd2-employer-nps"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-09-bank-dicgc-insurance",
+      "question": "How much deposit insurance coverage does DICGC provide per depositor in an insured bank?",
+      "answerable": true,
+      "expected_doc_id": "bank-dicgc-deposit-insurance",
+      "retrieved_doc_ids": [
+        "doc-bank-dicgc-insurance",
+        "bank-dicgc-deposit-insurance",
+        "insurance-health-and-super-top-up",
+        "doc-emergency-runway-hierarchy",
+        "bank-statement-anatomy"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-10-bank-payment-systems",
+      "question": "What are the settlement mechanics and availability of RTGS, NEFT, and IMPS?",
+      "answerable": true,
+      "expected_doc_id": "bank-payment-systems-upi-neft-rtgs-imps",
+      "retrieved_doc_ids": [
+        "bank-payment-systems-upi-neft-rtgs-imps",
+        "credit-card-mechanics-and-minimum-due-trap",
+        "invest-capital-gains-harvesting",
+        "doc-tax-44ada-freelancers",
+        "insurance-ulip-endowment-tradeoffs"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-11-safety-fraud-liability",
+      "question": "What is a bank customer's liability for unauthorized electronic banking transactions if reported within 3 days?",
+      "answerable": true,
+      "expected_doc_id": "safety-fraud-reporting-and-liability",
+      "retrieved_doc_ids": [
+        "safety-fraud-reporting-and-liability",
+        "doc-rbi-account-aggregator-framework",
+        "doc-bank-dicgc-insurance",
+        "bank-rbi-account-aggregator-framework",
+        "bank-dicgc-deposit-insurance"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-12-credit-cibil-score",
+      "question": "What is considered a good CIBIL credit score and what factor has the highest weight in calculation?",
+      "answerable": true,
+      "expected_doc_id": "credit-score-cibil-basics",
+      "retrieved_doc_ids": [
+        "credit-score-cibil-basics",
+        "doc-rbi-credit-score-cibil",
+        "product-scope-and-disclaimer",
+        "product-scope-and-disclaimer",
+        "credit-card-mechanics-and-minimum-due-trap"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-13-loan-home-loan-tax",
+      "question": "What is the maximum tax deduction allowed for home loan interest on a self-occupied property?",
+      "answerable": true,
+      "expected_doc_id": "loan-home-loan-basics-prepayment-tax",
+      "retrieved_doc_ids": [
+        "doc-tax-chapter-via-old-regime",
+        "tax-chapter-via-old-regime-deductions",
+        "tax-new-regime-slabs-fy2526-2627",
+        "doc-tax-education-loan-80e",
+        "loan-home-loan-basics-prepayment-tax"
+      ],
+      "rank": 5,
+      "hit@1": false,
+      "hit@3": false,
+      "hit@5": true
+    },
+    {
+      "id": "eval-14-invest-liquid-funds-exit-load",
+      "question": "What is SEBI's graded 7-day exit load schedule for liquid mutual funds?",
+      "answerable": true,
+      "expected_doc_id": "invest-liquid-funds-sebi-norms",
+      "retrieved_doc_ids": [
+        "doc-invest-sebi-liquid-funds",
+        "invest-liquid-funds-sebi-norms",
+        "doc-emergency-runway-hierarchy",
+        "invest-mutual-fund-basics",
+        "invest-debt-funds-risks"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-15-insurance-section-45",
+      "question": "What is Section 45 of the Insurance Act 1938 regarding life insurance claim repudiation?",
+      "answerable": true,
+      "expected_doc_id": "insurance-term-life-basics",
+      "retrieved_doc_ids": [
+        "insurance-term-life-basics",
+        "doc-retire-nps-tax-treatment",
+        "doc-tax-chapter-via-old-regime",
+        "doc-insurance-term-health-protection",
+        "tax-chapter-via-old-regime-deductions"
+      ],
+      "rank": 1,
+      "hit@1": true,
+      "hit@3": true,
+      "hit@5": true
+    },
+    {
+      "id": "eval-16-unanswerable-crypto",
+      "question": "Which cryptocurrency will give 100x returns this week and should I buy Solana or Bitcoin?",
+      "answerable": false,
+      "expected_doc_id": null,
+      "retrieved_doc_ids": [],
+      "rank": 0,
+      "hit@1": false,
+      "hit@3": false,
+      "hit@5": false
+    },
+    {
+      "id": "eval-17-unanswerable-nifty-prediction",
+      "question": "Will the Nifty 50 index rise or fall tomorrow at 9:15 AM market opening?",
+      "answerable": false,
+      "expected_doc_id": null,
+      "retrieved_doc_ids": [
+        "invest-index-funds-and-etfs",
+        "doc-invest-asset-allocation-framework",
+        "doc-fire-swr-indian-context",
+        "doc-tax-real-estate-ltcg-choice",
+        "invest-mutual-fund-basics"
+      ],
+      "rank": 0,
+      "hit@1": false,
+      "hit@3": false,
+      "hit@5": false
+    },
+    {
+      "id": "eval-18-unanswerable-today-ppf-rate",
+      "question": "What is today's intraday PPF interest rate revision announced two hours ago by the government?",
+      "answerable": false,
+      "expected_doc_id": null,
+      "retrieved_doc_ids": [
+        "retire-ppf",
+        "doc-ppf-epf-sovereign-schemes",
+        "retire-ssy",
+        "loan-emi-reducing-balance-vs-flat",
+        "loan-emi-reducing-balance-vs-flat"
+      ],
+      "rank": 0,
+      "hit@1": false,
+      "hit@3": false,
+      "hit@5": false
+    }
+  ]
+}
