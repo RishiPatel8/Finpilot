@@ -1085,7 +1085,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#D4AF37]/25 to-[#B89327]/10 border border-[#D4AF37]/35 flex items-center justify-center text-[#F5DE88] mb-5 group-hover:scale-105 transition-transform">
                 <ReceiptIndianRupee className="w-5 h-5" />
               </div>
-              <h3 className="text-lg font-bold text-[#F3F4F6] mb-2">Tax Planning (AY 2025-26)</h3>
+              <h3 className="text-lg font-bold text-[#F3F4F6] mb-2">Tax Planning</h3>
               <p className="text-xs sm:text-sm text-[#9CA3AF] leading-relaxed">
                 Compare Section 115BAC New Regime vs Old Regime with enhanced ₹75,000 standard deductions, 87A rebate, and marginal surcharge relief.
               </p>

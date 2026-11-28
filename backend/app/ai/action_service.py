@@ -210,7 +210,7 @@ class ActionPlanner:
             reg = str(params.get("tax_regime", "new")).upper()
             items = [
                 {"label": "Tax Regime Preference", "value": f"{reg} Regime"},
-                {"label": "Applicable AY", "value": "AY 2025-26 & Future"}
+                {"label": "Applicable Period", "value": "Current and future years"}
             ]
             summary = f"Update your default tax planning regime preference to the {reg} Tax Regime."
             title = f"Switch Tax Regime: {reg}"

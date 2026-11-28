@@ -282,7 +282,7 @@ export const GlobalAICFO: React.FC<GlobalAICFOProps> = ({
         ];
       case 'tax':
         return [
-          "Compare AY 2025-26 New vs Old Tax Regime for my income.",
+          "Compare the old and new tax regimes for my income.",
           "How can I optimize 80C and standard deduction?",
         ];
       default:
