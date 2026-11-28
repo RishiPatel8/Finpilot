@@ -1,3 +1,6 @@
+import hashlib
+import logging
+import re
 from typing import Dict, List, Any, Optional
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -8,11 +11,94 @@ from sqlalchemy import func
 from app.models.user import User
 from app.models.financial import Transaction, StatementImportBatch, FinancialProfile, RecurringTransaction
 from app.models.bank import BankAccount
+from app.models.rag import RAGChunk
+from app.rag.store import rag_store
 from app.finance.statement.normalizer import StatementNormalizer
 from app.finance.statement.csv_parser import parse_csv_statement
 from app.finance.statement.xlsx_parser import parse_xlsx_statement
 from app.finance.statement.pdf_parser import parse_pdf_statement
 from app.finance.intelligence.engine import IntelligenceEngine
+
+logger = logging.getLogger("finpilot.finance.statement.pipeline")
+
+
+def extract_counterparty(description: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """
+    Extracts raw counterparty and normalized counterparty from bank transaction narration.
+    Supports Indian banking narrations: UPI, NEFT, IMPS, RTGS, POS, Netbanking, etc.
+    Returns (counterparty_raw, counterparty_norm).
+    """
+    if not description:
+        return None, None
+
+    desc = description.strip()
+    raw = None
+
+    # UPI: UPI/CR/12345/RISHI M PATEL/PYTM or UPI-RISHI M PATEL-okaxis or UPI/123456/Name/Bank
+    if desc.upper().startswith("UPI"):
+        parts = [p.strip() for p in re.split(r"[/\\-]", desc) if p.strip()]
+        for p in parts[1:]:
+            if p.upper() in ["CR", "DR", "P2P", "P2A", "UPI"]:
+                continue
+            if re.match(r"^\d+$", p):
+                continue
+            if "@" in p:
+                continue
+            raw = p
+            break
+        if not raw and len(parts) > 1:
+            raw = parts[1]
+
+    # NEFT: NEFT CR-PUNBH12345-RISHI M PATEL-N12345 or NEFT/123/Name
+    elif "NEFT" in desc.upper():
+        parts = [p.strip() for p in re.split(r"[/\\-]", desc) if p.strip()]
+        for p in parts:
+            if any(k in p.upper() for k in ["NEFT", "CR", "DR", "N1", "N2", "N3", "N4"]):
+                continue
+            if re.search(r"\d", p):  # Skip tokens with digits (IFSC, transaction refs, accounts)
+                continue
+            raw = p
+            break
+
+    # IMPS: IMPS/P2A/12345/RISHI M PATEL/HDFC
+    elif "IMPS" in desc.upper():
+        parts = [p.strip() for p in re.split(r"[/\\-]", desc) if p.strip()]
+        for p in parts:
+            if p.upper() in ["IMPS", "P2A", "P2P", "CR", "DR"]:
+                continue
+            if re.match(r"^\d+$", p):
+                continue
+            raw = p
+            break
+
+    # RTGS
+    elif "RTGS" in desc.upper():
+        parts = [p.strip() for p in re.split(r"[/\\-]", desc) if p.strip()]
+        for p in parts:
+            if "RTGS" in p.upper() or re.match(r"^\d+$", p):
+                continue
+            raw = p
+            break
+
+    # POS / Card purchases: POS 1234 SWIGGY BANGALORE
+    elif desc.upper().startswith("POS") or desc.upper().startswith("ECOM"):
+        cleaned = re.sub(r"^(?:POS|ECOM|PUR)\s*(?:\d+)?\s*", "", desc, flags=re.IGNORECASE).strip()
+        raw = cleaned.split("/")[0].strip()
+
+    if not raw:
+        m = re.search(r"[A-Za-z\s]{3,}", desc)
+        if m:
+            raw = m.group(0).strip()
+        else:
+            raw = desc
+
+    # Normalization: lowercase, letters and spaces only, strip bank noise
+    norm = raw.lower()
+    norm = re.sub(r"[^a-z0-9\s]", " ", norm)
+    norm = re.sub(r"\b(?:pvt|ltd|limited|bank|india|paytm|gpay|phonepe|ref|txn|transfer|payment|bill)\b", "", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    return raw, (norm if norm else raw.lower().strip())
 
 
 class StatementPipeline:
@@ -156,6 +242,22 @@ class StatementPipeline:
             warnings.append(f"Statement period is {coverage_days} days. Upload 3 full months for comprehensive runway forecasting.")
 
         meta = result.get("metadata", {})
+        bank_label = meta.get("bank_name") or "Bank Account"
+        acc_label = meta.get("account_number_masked") or "XXXX"
+
+        rag_summary = cls.build_statement_rag_summary(
+            filename=filename,
+            bank_name=bank_label,
+            account_number_masked=acc_label,
+            start_date=start_date,
+            end_date=end_date,
+            coverage_days=coverage_days,
+            total_credits=total_credits,
+            total_debits=total_debits,
+            closing_balance=meta.get("closing_balance"),
+            category_breakdown=category_breakdown,
+            transactions=preview_records
+        )
 
         return {
             "success": True,
@@ -179,6 +281,7 @@ class StatementPipeline:
             },
             "metadata": meta,
             "warnings": warnings,
+            "rag_statement_summary": rag_summary,
             "preview": preview_records
         }
 
@@ -207,7 +310,7 @@ class StatementPipeline:
         total_cr = Decimal("0.00")
         total_dr = Decimal("0.00")
 
-        for item in transactions_data:
+        for seq_idx, item in enumerate(transactions_data, 1):
             # Skip items user flagged or duplicates
             if item.get("is_duplicate"):
                 continue
@@ -237,6 +340,9 @@ class StatementPipeline:
 
             dates_list.append(parsed_date)
 
+            desc = item.get("description") or "Bank Statement Transaction"
+            cp_raw, cp_norm = extract_counterparty(desc)
+
             txn = Transaction(
                 user_id=user.id,
                 date=parsed_date,
@@ -244,7 +350,7 @@ class StatementPipeline:
                 amount=amount_dec,
                 type=t_type,
                 category=item.get("category") or "Uncategorized",
-                description=item.get("description") or "Bank Statement Transaction",
+                description=desc,
                 source="bank_statement",
                 is_internal_transfer=is_internal,
                 is_recurring=False,
@@ -254,7 +360,10 @@ class StatementPipeline:
                 source_row=item.get("source_row"),
                 batch_id=batch_id,
                 account_mask=metadata.get("account_number_masked"),
-                raw_type=item.get("raw_type")
+                raw_type=item.get("raw_type"),
+                counterparty_raw=cp_raw,
+                counterparty_norm=cp_norm,
+                stmt_seq=seq_idx
             )
             db.add(txn)
             created_txns.append(txn)
@@ -377,6 +486,13 @@ class StatementPipeline:
             Transaction.batch_id == batch_id
         ).count()
 
+        # 6. Structured Relational Data Policy:
+        # Bank statement transactions are stored strictly as structured relational records
+        # with normalized counterparty fields and statement sequences.
+        # Vector RAG is strictly reserved for official statutory/regulatory corpora.
+        logger.info(f"Statement transactions for batch {batch_id} stored as structured relational data (RAG embedding bypassed as per design)")
+        rag_chunks = []
+
         return {
             "success": True,
             "batch_id": batch_id,
@@ -392,5 +508,211 @@ class StatementPipeline:
                 "surplus": float(observed_monthly_inc - observed_monthly_exp),
             },
             "closing_balance": float(closing_bal) if closing_bal else None,
-            "message": f"Successfully imported and reconciled {persisted_count} verified transactions."
+            "rag_chunks_ingested": 0,
+            "message": f"Successfully imported and reconciled {persisted_count} verified structured transactions."
         }
+
+    @classmethod
+    def build_statement_rag_summary(
+        cls,
+        filename: str,
+        bank_name: str,
+        account_number_masked: str,
+        start_date: Optional[date],
+        end_date: Optional[date],
+        coverage_days: int,
+        total_credits: Decimal,
+        total_debits: Decimal,
+        closing_balance: Optional[Decimal],
+        category_breakdown: Dict[str, Decimal],
+        transactions: List[Dict[str, Any]]
+    ) -> str:
+        net_cf = total_credits - total_debits
+        months_factor = max(1.0, coverage_days / 30.0)
+        avg_mo_inc = float(total_credits) / months_factor
+        avg_mo_exp = float(total_debits) / months_factor
+
+        cat_lines = []
+        for cat, amt in sorted(category_breakdown.items(), key=lambda x: x[1], reverse=True):
+            pct = (float(amt) / float(total_debits) * 100.0) if total_debits > 0 else 0.0
+            cat_lines.append(f"• {cat}: ₹{float(amt):,.2f} ({pct:.1f}%)")
+
+        cb_str = f"₹{float(closing_balance):,.2f}" if closing_balance is not None else "Not specified"
+
+        summary = (
+            f"### Bank Statement Intelligence Summary ({bank_name} - {account_number_masked})\n\n"
+            f"- **Source File**: {filename}\n"
+            f"- **Statement Period**: {start_date or 'N/A'} to {end_date or 'N/A'} ({coverage_days} days)\n"
+            f"- **Closing Balance**: {cb_str}\n"
+            f"- **Total Inflows (Credits)**: ₹{float(total_credits):,.2f} (Est. Monthly: ₹{avg_mo_inc:,.2f}/mo)\n"
+            f"- **Total Outflows (Debits)**: ₹{float(total_debits):,.2f} (Est. Monthly: ₹{avg_mo_exp:,.2f}/mo)\n"
+            f"- **Net Cash Flow**: ₹{float(net_cf):,.2f}\n\n"
+            f"**Category Spending Breakdown**:\n"
+            + ("\n".join(cat_lines) if cat_lines else "• No categorized expenses detected.")
+        )
+        return summary
+
+    @classmethod
+    def ingest_statement_into_rag(
+        cls,
+        batch: StatementImportBatch,
+        created_txns: List[Transaction],
+        filename: str,
+        metadata: Dict[str, Any],
+        user: User,
+        db: Session
+    ) -> List[Dict[str, Any]]:
+        """
+        Synthesizes structured statement knowledge chunks, generates embeddings,
+        persists RAGChunk records into database, and updates active RAG knowledge store.
+        """
+        bank_name = metadata.get("bank_name") or batch.bank_name or "Bank Account"
+        acc_mask = metadata.get("account_number_masked") or batch.account_number_masked or "XXXX"
+        start_date_str = str(batch.start_date) if batch.start_date else "N/A"
+        end_date_str = str(batch.end_date) if batch.end_date else "N/A"
+        coverage_days = (batch.end_date - batch.start_date).days + 1 if (batch.start_date and batch.end_date) else 30
+        months_factor = max(1.0, coverage_days / 30.0)
+
+        total_cr = float(batch.total_credits)
+        total_dr = float(batch.total_debits)
+        net_cf = total_cr - total_dr
+        closing_bal = float(batch.closing_balance) if batch.closing_balance else 0.0
+
+        # Category spending breakdown
+        cat_totals: Dict[str, float] = {}
+        for t in created_txns:
+            if t.type == "expense" and not t.is_internal_transfer:
+                cat = t.category or "Uncategorized"
+                cat_totals[cat] = cat_totals.get(cat, 0.0) + float(t.amount)
+
+        cat_breakdown_lines = []
+        for cat, amt in sorted(cat_totals.items(), key=lambda x: x[1], reverse=True):
+            pct = (amt / total_dr * 100.0) if total_dr > 0 else 0.0
+            cat_breakdown_lines.append(f"- {cat}: ₹{amt:,.2f} ({pct:.1f}% of total expenditure)")
+
+        # Significant Inflows & Salary
+        salary_txns = [t for t in created_txns if t.type == "income" and "salary" in (t.description or "").lower()]
+        if not salary_txns:
+            salary_txns = [t for t in created_txns if t.type == "income" and float(t.amount) >= 15000.0]
+
+        salary_lines = [
+            f"• {t.date}: ₹{float(t.amount):,.2f} ({t.description})"
+            for t in salary_txns[:6]
+        ]
+
+        # Top 5 Outflow Transactions
+        debit_txns = sorted(
+            [t for t in created_txns if t.type == "expense" and not t.is_internal_transfer],
+            key=lambda x: float(x.amount),
+            reverse=True
+        )[:5]
+        top_debit_lines = [
+            f"• {t.date}: ₹{float(t.amount):,.2f} - {t.description} ({t.category})"
+            for t in debit_txns
+        ]
+
+        # Build 3 focused chunks
+        chunk_specs = [
+            {
+                "title": f"Bank Statement Cashflow & Balance Overview: {bank_name} ({acc_mask})",
+                "section_heading": "Account Cash Flow and Balances",
+                "topic": "banking",
+                "citation": f"Bank Statement Import ({filename}, {start_date_str} to {end_date_str})",
+                "content": (
+                    f"### Account Cashflow & Balance Summary for {bank_name} ({acc_mask})\n"
+                    f"1. Statement Duration: From {start_date_str} to {end_date_str} ({coverage_days} days total coverage).\n"
+                    f"2. Verified Closing Balance: ₹{closing_bal:,.2f} (reported as of {end_date_str}).\n"
+                    f"3. Total Credits (Inflows): ₹{total_cr:,.2f} across the reporting period.\n"
+                    f"4. Total Debits (Expenditures): ₹{total_dr:,.2f} across the reporting period.\n"
+                    f"5. Net Cash Flow: ₹{net_cf:,.2f} (Surplus savings rate).\n"
+                    f"6. Average Monthly Inflow Run-Rate: ₹{(total_cr / months_factor):,.2f}/month.\n"
+                    f"7. Average Monthly Expenditure Run-Rate: ₹{(total_dr / months_factor):,.2f}/month.\n"
+                    f"8. Number of Verified Transactions: {len(created_txns)} transactions."
+                )
+            },
+            {
+                "title": f"Bank Statement Category Spend Breakdown: {bank_name} ({acc_mask})",
+                "section_heading": "Category-Wise Expenditure Breakdown",
+                "topic": "budget",
+                "citation": f"Bank Statement Import ({filename})",
+                "content": (
+                    f"### Categorized Expenditure Breakdown for {bank_name} ({acc_mask})\n"
+                    f"Total Expenditure Analyzed: ₹{total_dr:,.2f}.\n"
+                    + ("\n".join(cat_breakdown_lines) if cat_breakdown_lines else "- No expense transactions recorded.")
+                )
+            },
+            {
+                "title": f"Bank Statement Inflow Sources & Key Transactions: {bank_name} ({acc_mask})",
+                "section_heading": "Income Sources & Major Transactions",
+                "topic": "transactions",
+                "citation": f"Bank Statement Import ({filename})",
+                "content": (
+                    f"### Income Sources & Largest Transactions from {bank_name} ({acc_mask})\n"
+                    f"**Earned Income & Salary Inflows**:\n"
+                    + ("\n".join(salary_lines) if salary_lines else "• No regular salary or high-value income inflow identified.")
+                    + f"\n\n**Top 5 Outflow Transactions**:\n"
+                    + ("\n".join(top_debit_lines) if top_debit_lines else "• No high-value debits recorded.")
+                )
+            }
+        ]
+
+        texts_to_embed = [f"{c['title']}. {c['citation']}. {c['content']}" for c in chunk_specs]
+        embeddings = rag_store.embedding_provider.embed_batch(texts_to_embed, batch_size=10)
+
+        ingested_chunks = []
+        for idx, (spec, emb) in enumerate(zip(chunk_specs, embeddings)):
+            c_hash = hashlib.sha256(spec["content"].encode("utf-8")).hexdigest()
+            chunk_id = f"stmt_{batch.id[:8]}_{idx}"
+
+            # 1. Save to DB
+            rag_chunk_db = RAGChunk(
+                id=chunk_id,
+                content_hash=c_hash,
+                document_id=batch.id,
+                chunk_index=idx,
+                total_chunks=len(chunk_specs),
+                title=spec["title"],
+                section_heading=spec["section_heading"],
+                source=f"Bank Statement ({bank_name})",
+                publisher=user.full_name or "Statement Account",
+                citation=spec["citation"],
+                fy="2024-25,2025-26,2026-27",
+                topic=spec["topic"],
+                source_type="user_statement",
+                effective_date=str(date.today()),
+                content=spec["content"],
+                tags=["bank_statement", "user_financial_data", f"user_{user.id}", bank_name.lower().replace(" ", "_")],
+                embedding=emb,
+                embedding_model=rag_store.embedding_provider.model_name,
+                is_active=True
+            )
+            try:
+                db.add(rag_chunk_db)
+                db.commit()
+            except Exception as e:
+                db.rollback()
+
+            # 2. Add to in-memory RAG store buffer for immediate search
+            if not rag_store._is_ingested:
+                rag_store.ingest_corpus()
+
+            chunk_dict = {
+                "chunk_id": chunk_id,
+                "doc_id": batch.id,
+                "title": spec["title"],
+                "section_heading": spec["section_heading"],
+                "citation": spec["citation"],
+                "topic": spec["topic"],
+                "source_type": "user_statement",
+                "fy": "2024-25,2025-26,2026-27",
+                "content": spec["content"],
+                "tags": ["bank_statement", "user_financial_data", f"user_{user.id}", bank_name.lower().replace(" ", "_")],
+                "embedding": emb,
+                "embedding_model": rag_store.embedding_provider.model_name,
+                "content_hash": c_hash,
+                "is_active": True
+            }
+            rag_store.chunks.append(chunk_dict)
+            ingested_chunks.append(chunk_dict)
+
+        return ingested_chunks

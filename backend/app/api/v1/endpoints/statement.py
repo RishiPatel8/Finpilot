@@ -6,6 +6,9 @@ from decimal import Decimal
 from app.db.session import get_db
 from app.models.user import User
 from app.models.financial import StatementImportBatch, Transaction, FinancialProfile
+from app.models.bank import BankAccount
+from app.models.rag import RAGChunk
+from app.rag.store import rag_store
 from app.schemas.financial import StatementImportConfirmRequest, StatementBatchResponse
 from app.finance.statement.pipeline import StatementPipeline
 from app.api.deps import get_current_user
@@ -111,8 +114,8 @@ def rollback_statement_batch(
     db: Session = Depends(get_db)
 ):
     """
-    Safely rolls back an imported statement batch, deleting associated transactions
-    and recalculating financial run-rates.
+    Safely rolls back an imported statement batch, deleting associated transactions,
+    evicting statement RAG chunks, reconciling bank accounts, and recalculating financial run-rates.
     """
     batch = db.query(StatementImportBatch).filter(
         StatementImportBatch.id == batch_id,
@@ -125,15 +128,48 @@ def rollback_statement_batch(
             detail="Statement import batch not found."
         )
 
-    # Delete transactions associated with this batch
+    filename = batch.filename
+    account_mask = batch.account_number_masked
+
+    # 1. Delete transactions associated with this batch
     deleted_count = db.query(Transaction).filter(
         Transaction.user_id == current_user.id,
         Transaction.batch_id == batch_id
     ).delete()
 
+    # 2. Delete associated RAG knowledge chunks
+    deleted_rag_count = 0
+    try:
+        deleted_rag_count = db.query(RAGChunk).filter(
+            RAGChunk.document_id == batch_id
+        ).delete()
+        # Evict from in-memory RAG buffer
+        rag_store.chunks = [c for c in rag_store.chunks if c.get("doc_id") != batch_id]
+    except Exception as rag_err:
+        logger.debug(f"Note on RAG chunk deletion: {rag_err}")
+
+    # 3. Reconcile or remove associated BankAccount
+    if account_mask:
+        acc = db.query(BankAccount).filter(
+            BankAccount.user_id == current_user.id,
+            BankAccount.account_number_masked == account_mask
+        ).first()
+        if acc and acc.balance_type == "statement_reported":
+            # Check if another batch exists for this account
+            other_batch = db.query(StatementImportBatch).filter(
+                StatementImportBatch.user_id == current_user.id,
+                StatementImportBatch.account_number_masked == account_mask,
+                StatementImportBatch.id != batch_id
+            ).order_by(StatementImportBatch.created_at.desc()).first()
+            if other_batch and other_batch.closing_balance is not None:
+                acc.current_balance = other_batch.closing_balance
+            else:
+                db.delete(acc)
+
+    # 4. Delete the batch record
     db.delete(batch)
 
-    # Recalculate profile monthly run-rates from remaining verified transactions
+    # 5. Recalculate profile monthly run-rates from remaining verified transactions
     txns = db.query(Transaction).filter(
         Transaction.user_id == current_user.id,
         Transaction.is_internal_transfer == False
@@ -159,6 +195,7 @@ def rollback_statement_batch(
 
     return {
         "success": True,
-        "message": f"Successfully rolled back batch {batch_id}. Deleted {deleted_count} transactions.",
-        "deleted_count": deleted_count
+        "message": f"Successfully removed statement file '{filename}'. Deleted {deleted_count} transactions and {deleted_rag_count} knowledge records.",
+        "deleted_count": deleted_count,
+        "deleted_rag_chunks": deleted_rag_count
     }
