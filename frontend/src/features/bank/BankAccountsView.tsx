@@ -15,7 +15,7 @@ import {
   Info,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api';
-import { BankAccount, BankConsent, BankSyncResult } from '../../types';
+import { BankAccount, BankConsent, BankSyncResult, StatementBatch } from '../../types';
 import { Card, Badge, Button, PageHeader, MetricCard } from '../../components/ui';
 import { KnowMore } from '../../components/KnowMore';
 
@@ -33,6 +33,11 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({ onNavigateTo
   const [activeConsent, setActiveConsent] = useState<BankConsent | null>(null);
   const [syncingAccountId, setSyncingAccountId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Statement Batches State
+  const [statementBatches, setStatementBatches] = useState<StatementBatch[]>([]);
+  const [batchToDelete, setBatchToDelete] = useState<StatementBatch | null>(null);
+  const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
 
   const availableBanks = [
     { id: 'FIP_HDFC', name: 'HDFC Bank', code: 'HDFC', ifsc: 'HDFC0001234' },
@@ -53,9 +58,36 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({ onNavigateTo
     }
   };
 
+  const fetchBatches = async () => {
+    try {
+      const b = await apiRequest<StatementBatch[]>('/statement/history');
+      setStatementBatches(Array.isArray(b) ? b : []);
+    } catch (err) {
+      console.debug('Failed to fetch statement batches:', err);
+    }
+  };
+
   useEffect(() => {
     fetchAccounts();
+    fetchBatches();
   }, []);
+
+  const handleDeleteBatch = async (batchId: string) => {
+    try {
+      setDeletingBatchId(batchId);
+      const res = await apiRequest<{ success: boolean; message: string }>(`/statement/batch/${batchId}`, {
+        method: 'DELETE',
+      });
+      setStatusMessage({ type: 'success', text: res.message || 'Statement file removed successfully.' });
+      setBatchToDelete(null);
+      await Promise.all([fetchAccounts(), fetchBatches()]);
+      window.dispatchEvent(new CustomEvent('finpilot:financial-data-updated'));
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err.message || 'Failed to delete statement file.' });
+    } finally {
+      setDeletingBatchId(null);
+    }
+  };
 
   const totalBalance = accounts.reduce((acc, a) => acc + (a.current_balance || 0), 0);
   const hasStaleAccounts = accounts.some((a) => a.sync_status === 'stale');
@@ -375,6 +407,136 @@ export const BankAccountsView: React.FC<BankAccountsViewProps> = ({ onNavigateTo
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {/* Uploaded Statement Files Section */}
+      {statementBatches.length > 0 && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-semibold text-slate-800">Uploaded Bank Statement Files</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Statement files imported into your financial ledger. Deleting a statement safely rolls back its transactions and knowledge records.
+              </p>
+            </div>
+            {onNavigateToCsv && (
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<FileSpreadsheet className="w-4 h-4 text-[#6478E8]" />}
+                onClick={onNavigateToCsv}
+              >
+                Import Another Statement
+              </Button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5">
+            {statementBatches.map((batch) => {
+              const isConfirmingDelete = batchToDelete?.id === batch.id;
+              const isDeletingThis = deletingBatchId === batch.id;
+
+              return (
+                <Card
+                  key={batch.id}
+                  className={`p-5 transition-all ${
+                    isConfirmingDelete ? 'border-red-300 bg-red-50/30' : 'hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-[#6478E8] shrink-0 mt-0.5">
+                        <FileSpreadsheet className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-bold text-slate-800">{batch.bank_name || 'Bank Account'}</h4>
+                          {batch.account_number_masked && (
+                            <span className="text-xs font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                              {batch.account_number_masked}
+                            </span>
+                          )}
+                          <Badge variant="blue" size="sm">
+                            {batch.file_format.toUpperCase()}
+                          </Badge>
+                          <Badge variant="mint" size="sm">
+                            {batch.total_rows} Transactions
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-slate-500 flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-700">{batch.filename}</span>
+                          {batch.start_date && batch.end_date && (
+                            <span>· Period: {batch.start_date} to {batch.end_date}</span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 self-end md:self-center shrink-0">
+                      {batch.closing_balance !== null && batch.closing_balance !== undefined && (
+                        <div className="text-right hidden sm:block">
+                          <span className="text-[10px] uppercase font-semibold text-slate-400 block">Closing Balance</span>
+                          <span className="text-sm font-bold text-emerald-600">{formatCurrency(batch.closing_balance)}</span>
+                        </div>
+                      )}
+
+                      {!isConfirmingDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => setBatchToDelete(batch)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 transition-all shadow-xs"
+                          title="Delete statement file and roll back transactions"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete File</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isDeletingThis}
+                            onClick={() => setBatchToDelete(null)}
+                            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 border border-slate-300 transition-all"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isDeletingThis}
+                            onClick={() => handleDeleteBatch(batch.id)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-red-600 hover:bg-red-700 transition-all shadow-xs"
+                          >
+                            {isDeletingThis ? (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                <span>Deleting...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Confirm Delete</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isConfirmingDelete && (
+                    <div className="mt-3 pt-3 border-t border-red-200 text-xs text-red-600 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <strong>Warning:</strong> Deleting <strong>{batch.filename}</strong> will safely roll back its{' '}
+                        <strong>{batch.total_rows} recorded transactions</strong>, evict its RAG cashflow intelligence, and update account balances.
+                      </div>
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
         </div>
       )}
 

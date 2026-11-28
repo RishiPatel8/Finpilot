@@ -65,12 +65,13 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
   const [formNotes, setFormNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const formatINR = (val: number) => {
+  const formatINR = (val: any) => {
+    const num = Number(val);
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
       maximumFractionDigits: 0,
-    }).format(val);
+    }).format(isNaN(num) ? 0 : num);
   };
 
   const loadData = async () => {
@@ -186,6 +187,51 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
       if (onRefresh) onRefresh();
     } catch (err: any) {
       alert(`Failed to cancel: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Delete handler for specific upcoming occurrence
+  const handleDeleteUpcoming = async (occ: UpcomingOccurrenceItem) => {
+    if (!window.confirm(`Delete recurring commitment "${occ.name}"? This will remove it from your schedule and stop future reminders.`)) {
+      return;
+    }
+    setActionLoading(occ.recurring_id);
+    try {
+      try {
+        await apiRequest(`/recurring-transactions/${occ.recurring_id}`, { method: 'DELETE' });
+      } catch {
+        await apiRequest(`/recurring-transactions/${occ.recurring_id}/cancel`, { method: 'POST' });
+      }
+      await loadData();
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      alert(`Failed to delete recurring item: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  // Delete all upcoming recurring commitments handler
+  const handleDeleteAllUpcoming = async () => {
+    if (!window.confirm('Are you sure you want to delete all active recurring commitments? This will remove all items from your forward schedule.')) {
+      return;
+    }
+    setActionLoading('all');
+    try {
+      const uniqueIds = Array.from(new Set(upcoming.map((u) => u.recurring_id)));
+      await Promise.all(
+        uniqueIds.map((id) =>
+          apiRequest(`/recurring-transactions/${id}`, { method: 'DELETE' }).catch(() =>
+            apiRequest(`/recurring-transactions/${id}/cancel`, { method: 'POST' })
+          )
+        )
+      );
+      await loadData();
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      alert(`Failed to delete recurring items: ${err?.message || 'Unknown error'}`);
     } finally {
       setActionLoading(null);
     }
@@ -647,11 +693,24 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
               Chronological schedule of confirmed obligations. Overdue items remain flagged until reconciled.
             </p>
           </div>
-          <div className="text-xs text-[#9CA3AF]">
-            Total Projected Outflow:{' '}
-            <strong className="text-[#F43F5E] font-mono font-bold ml-1">
-              {formatINR(upcoming.filter((u) => u.transaction_type === 'expense').reduce((acc, curr) => acc + curr.amount, 0))}
-            </strong>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="text-xs text-[#9CA3AF]">
+              Total Projected Outflow:{' '}
+              <strong className="text-[#F43F5E] font-mono font-bold ml-1">
+                {formatINR(upcoming.filter((u) => u.transaction_type === 'expense').reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0))}
+              </strong>
+            </div>
+            {upcoming.length > 0 && (
+              <button
+                onClick={handleDeleteAllUpcoming}
+                disabled={actionLoading === 'all'}
+                title="Delete all upcoming recurring commitments"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg text-[#F43F5E] bg-[#F43F5E]/10 hover:bg-[#F43F5E]/20 border border-[#F43F5E]/30 transition-colors disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete All</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -666,7 +725,7 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
               return (
                 <div
                   key={idx}
-                  className={`p-3.5 rounded-xl border space-y-2 backdrop-blur-md transition-all ${
+                  className={`p-3.5 rounded-xl border space-y-2 backdrop-blur-md transition-all relative group ${
                     occ.is_overdue
                       ? 'border-[#F43F5E]/40 bg-[#F43F5E]/10 shadow-sm shadow-[#F43F5E]/10'
                       : isIncome
@@ -681,21 +740,34 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
                         day: 'numeric',
                       })}
                     </span>
-                    <span
-                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded tracking-wide ${
-                        occ.is_overdue
-                          ? 'bg-[#F43F5E]/20 text-[#F43F5E] border border-[#F43F5E]/40'
-                          : occ.days_until <= 3
-                          ? 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40'
-                          : 'bg-white/[0.06] text-[#9CA3AF] border border-white/10'
-                      }`}
-                    >
-                      {occ.is_overdue
-                        ? 'Overdue'
-                        : occ.days_until === 0
-                        ? 'Due Today'
-                        : `In ${occ.days_until} days`}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded tracking-wide ${
+                          occ.is_overdue
+                            ? 'bg-[#F43F5E]/20 text-[#F43F5E] border border-[#F43F5E]/40'
+                            : occ.days_until <= 3
+                            ? 'bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40'
+                            : 'bg-white/[0.06] text-[#9CA3AF] border border-white/10'
+                        }`}
+                      >
+                        {occ.is_overdue
+                          ? 'Overdue'
+                          : occ.days_until === 0
+                          ? 'Due Today'
+                          : `In ${occ.days_until} days`}
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteUpcoming(occ);
+                        }}
+                        disabled={actionLoading === occ.recurring_id}
+                        title={`Delete ${occ.name}`}
+                        className="p-1 rounded-md text-[#9CA3AF] hover:text-[#F43F5E] hover:bg-[#F43F5E]/20 transition-colors disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -711,7 +783,7 @@ export const RecurringTransactionsView: React.FC<RecurringTransactionsViewProps>
                       }`}
                     >
                       {isIncome ? '+' : '-'}
-                      {formatINR(occ.amount)}
+                      {formatINR(Number(occ.amount) || 0)}
                     </span>
                   </div>
                 </div>

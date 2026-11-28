@@ -216,7 +216,7 @@ export const App: React.FC = () => {
                 )}
                 {activeTab === 'fire' && <FirePlanningView />}
                 {activeTab === 'bank' && (
-                  <BankAccountsView onNavigateToCsv={() => setActiveTab('budget')} />
+                  <BankAccountsView onNavigateToCsv={() => setIsStatementModalOpen(true)} />
                 )}
                 {activeTab === 'scenarios' && <ScenarioSimulatorView />}
                 {activeTab === 'assistant' && (

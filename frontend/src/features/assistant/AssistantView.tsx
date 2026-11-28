@@ -519,6 +519,22 @@ export const AssistantView: React.FC<AssistantViewProps> = ({ onNavigateToTab })
                             View in Recurring →
                           </button>
                         )}
+                        {m.pending_action.target_entity === 'goal' && onNavigateToTab && (
+                          <button
+                            onClick={() => onNavigateToTab('goals')}
+                            className="text-[11px] font-bold text-[#D4AF37] underline hover:text-[#ECC856] cursor-pointer"
+                          >
+                            View in Goals →
+                          </button>
+                        )}
+                        {m.pending_action.target_entity === 'asset' && onNavigateToTab && (
+                          <button
+                            onClick={() => onNavigateToTab('investments')}
+                            className="text-[11px] font-bold text-[#D4AF37] underline hover:text-[#ECC856] cursor-pointer"
+                          >
+                            View in Investments →
+                          </button>
+                        )}
                       </div>
                     )}
 

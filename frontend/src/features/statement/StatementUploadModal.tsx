@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Upload,
   FileSpreadsheet,
@@ -18,10 +18,12 @@ import {
   Info,
   Filter,
   ArrowUpDown,
-  RotateCcw
+  RotateCcw,
+  Trash2,
+  Check
 } from 'lucide-react';
 import { apiRequest } from '../../services/api';
-import { StatementPreviewResponse, StatementPreviewRow } from '../../types';
+import { StatementPreviewResponse, StatementPreviewRow, StatementBatch } from '../../types';
 import { Card, Badge, Button } from '../../components/ui';
 
 interface StatementUploadModalProps {
@@ -40,7 +42,15 @@ export const StatementUploadModal: React.FC<StatementUploadModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<StatementPreviewResponse | null>(null);
+
+  // Batches & Management State
+  const [activeTab, setActiveTab] = useState<'upload' | 'files'>('upload');
+  const [batches, setBatches] = useState<StatementBatch[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+  const [batchToDelete, setBatchToDelete] = useState<StatementBatch | null>(null);
+  const [deletingBatchId, setDeletingBatchId] = useState<string | null>(null);
 
   // Filter & Sort States
   const [searchTerm, setSearchTerm] = useState('');
@@ -50,6 +60,46 @@ export const StatementUploadModal: React.FC<StatementUploadModalProps> = ({
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadBatches = async () => {
+    try {
+      setLoadingBatches(true);
+      const data = await apiRequest<StatementBatch[]>('/statement/history');
+      setBatches(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      console.error('Failed to load statement batches:', err);
+    } finally {
+      setLoadingBatches(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      loadBatches();
+      setError(null);
+      setSuccessMessage(null);
+      setBatchToDelete(null);
+    }
+  }, [isOpen]);
+
+  const handleDeleteBatch = async (batchId: string) => {
+    try {
+      setDeletingBatchId(batchId);
+      setError(null);
+      const res = await apiRequest<{ success: boolean; message: string; deleted_count: number }>(`/statement/batch/${batchId}`, {
+        method: 'DELETE',
+      });
+      setSuccessMessage(res.message || 'Statement file removed successfully.');
+      setBatchToDelete(null);
+      await loadBatches();
+      window.dispatchEvent(new CustomEvent('finpilot:financial-data-updated'));
+      onSuccess();
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete statement file.');
+    } finally {
+      setDeletingBatchId(null);
+    }
+  };
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -273,84 +323,311 @@ export const StatementUploadModal: React.FC<StatementUploadModalProps> = ({
             </div>
           )}
 
-          {!previewData ? (
-            /* Upload Zone */
-            <div className="space-y-6">
-              <div
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className={`border-2 border-dashed rounded-2xl p-8 sm:p-12 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-3 ${
-                  isDragging
-                    ? 'border-[#6478E8] bg-[#EEF0FF]/40'
-                    : 'border-[#D1D9E6] hover:border-[#6478E8] hover:bg-[#F6F8FC]'
-                }`}
+          {successMessage && (
+            <div className="p-4 rounded-xl bg-[#F0FDF4] border border-[#16865C]/20 flex items-start justify-between gap-3 text-xs text-[#16865C]">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <p className="font-semibold">{successMessage}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuccessMessage(null)}
+                className="text-[#16865C]/70 hover:text-[#16865C]"
               >
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileInput}
-                  accept=".csv,.xlsx,.xls,.pdf"
-                  className="hidden"
-                />
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-                <div className="w-14 h-14 rounded-2xl bg-[#EEF0FF] text-[#6478E8] flex items-center justify-center">
-                  <Upload className="w-7 h-7" />
-                </div>
-
-                {file ? (
-                  <div className="space-y-1">
-                    <p className="text-sm font-bold text-[#172033]">{file.name}</p>
-                    <p className="text-xs text-[#697386]">
-                      {(file.size / 1024).toFixed(1)} KB · Ready to analyze
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <p className="text-sm font-bold text-[#172033]">
-                      Drag & drop your statement here, or <span className="text-[#6478E8]">browse files</span>
-                    </p>
-                    <p className="text-xs text-[#697386]">
-                      Compatible with CSV, Excel (.xlsx/.xls), and PDF statements from HDFC, SBI, ICICI, Axis, Kotak, and more.
-                    </p>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-                  <Badge variant="blue" size="sm">CSV Format</Badge>
-                  <Badge variant="blue" size="sm">Excel (XLSX / XLS)</Badge>
-                  <Badge variant="blue" size="sm">PDF Statements</Badge>
-                  <Badge variant="mint" size="sm">3 Months Recommended</Badge>
-                </div>
-              </div>
-
-              {/* Security & Truth Disclaimer */}
-              <div className="p-4 rounded-xl bg-[#F6F8FC] border border-[#E6EAF0] flex items-start gap-3 text-xs text-[#697386]">
-                <ShieldCheck className="w-4 h-4 text-[#16865C] shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <p className="font-bold text-[#172033]">Data Protection & Strict Determinism</p>
-                  <p>
-                    Your bank statement is processed securely on your authenticated account. Original statement files are never logged or stored. Calculations are 100% deterministic with zero mock or synthetic estimates.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <Button variant="ghost" size="md" onClick={onClose}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={handleUploadAndAnalyze}
-                  disabled={!file || loading}
-                  loading={loading}
-                  icon={<ArrowRight className="w-4 h-4" />}
+          {!previewData ? (
+            <div className="space-y-5">
+              {/* Top Navigation Tabs */}
+              <div className="flex items-center gap-2 border-b border-[#E6EAF0] pb-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('upload');
+                    setBatchToDelete(null);
+                  }}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    activeTab === 'upload'
+                      ? 'bg-[#EEF0FF] text-[#6478E8] shadow-sm'
+                      : 'text-[#697386] hover:text-[#172033] hover:bg-[#F6F8FC]'
+                  }`}
                 >
-                  {loading ? 'Extracting & Validating...' : 'Upload & Analyze'}
-                </Button>
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload New Statement
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('files');
+                    setBatchToDelete(null);
+                  }}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    activeTab === 'files'
+                      ? 'bg-[#EEF0FF] text-[#6478E8] shadow-sm'
+                      : 'text-[#697386] hover:text-[#172033] hover:bg-[#F6F8FC]'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Uploaded Statement Files ({batches.length})
+                </button>
               </div>
+
+              {activeTab === 'upload' ? (
+                /* Upload Zone */
+                <div className="space-y-6">
+                  <div
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`border-2 border-dashed rounded-2xl p-8 sm:p-12 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-3 ${
+                      isDragging
+                        ? 'border-[#6478E8] bg-[#EEF0FF]/40'
+                        : 'border-[#D1D9E6] hover:border-[#6478E8] hover:bg-[#F6F8FC]'
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleFileInput}
+                      accept=".csv,.xlsx,.xls,.pdf"
+                      className="hidden"
+                    />
+
+                    <div className="w-14 h-14 rounded-2xl bg-[#EEF0FF] text-[#6478E8] flex items-center justify-center">
+                      <Upload className="w-7 h-7" />
+                    </div>
+
+                    {file ? (
+                      <div className="space-y-1">
+                        <p className="text-sm font-bold text-[#172033]">{file.name}</p>
+                        <p className="text-xs text-[#697386]">
+                          {(file.size / 1024).toFixed(1)} KB · Ready to analyze
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <p className="text-sm font-bold text-[#172033]">
+                          Drag & drop your statement here, or <span className="text-[#6478E8]">browse files</span>
+                        </p>
+                        <p className="text-xs text-[#697386]">
+                          Compatible with CSV, Excel (.xlsx/.xls), and PDF statements from HDFC, SBI, Canara, ICICI, Axis, Kotak, and more.
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+                      <Badge variant="blue" size="sm">CSV Format</Badge>
+                      <Badge variant="blue" size="sm">Excel (XLSX / XLS)</Badge>
+                      <Badge variant="blue" size="sm">PDF Statements</Badge>
+                      <Badge variant="mint" size="sm">Passbook / Statements</Badge>
+                    </div>
+                  </div>
+
+                  {/* Security & Truth Disclaimer */}
+                  <div className="p-4 rounded-xl bg-[#F6F8FC] border border-[#E6EAF0] flex items-start gap-3 text-xs text-[#697386]">
+                    <ShieldCheck className="w-4 h-4 text-[#16865C] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#172033]">Data Protection & Strict Determinism</p>
+                      <p>
+                        Your bank statement is processed securely on your authenticated account. Original statement files are never logged or stored. Calculations are 100% deterministic with zero mock or synthetic estimates.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-3 pt-2">
+                    <Button variant="ghost" size="md" onClick={onClose}>
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      onClick={handleUploadAndAnalyze}
+                      disabled={!file || loading}
+                      loading={loading}
+                      icon={<ArrowRight className="w-4 h-4" />}
+                    >
+                      {loading ? 'Extracting & Validating...' : 'Upload & Analyze'}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                /* Uploaded Statement Files List */
+                <div className="space-y-4">
+                  {loadingBatches ? (
+                    <div className="p-12 text-center text-slate-400">
+                      <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-[#6478E8]" />
+                      Loading statement history...
+                    </div>
+                  ) : batches.length === 0 ? (
+                    <div className="p-12 text-center bg-[#F8FAFC] border border-[#E6EAF0] rounded-2xl space-y-3">
+                      <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center mx-auto text-[#697386] border border-[#E6EAF0] shadow-sm">
+                        <FileSpreadsheet className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-[#172033]">No Statement Files Uploaded</h4>
+                        <p className="text-xs text-[#697386] mt-0.5 max-w-sm mx-auto">
+                          Import a bank statement PDF or CSV to track your verified cashflow, bank balances, and transactions.
+                        </p>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setActiveTab('upload')}
+                        icon={<Upload className="w-3.5 h-3.5" />}
+                      >
+                        Upload Statement Now
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="text-xs text-[#697386]">
+                        Below are your active bank statement batches. You can inspect or permanently delete any statement file to roll back its transactions and RAG intelligence records.
+                      </p>
+
+                      {batches.map((batch) => {
+                        const isConfirmingDelete = batchToDelete?.id === batch.id;
+                        const isDeletingThis = deletingBatchId === batch.id;
+
+                        return (
+                          <div
+                            key={batch.id}
+                            className={`p-4 rounded-2xl border transition-all ${
+                              isConfirmingDelete
+                                ? 'bg-[#FDF2F4] border-[#D9485F]/40 shadow-sm'
+                                : 'bg-white border-[#E6EAF0] hover:border-[#CBD5E1] shadow-xs'
+                            }`}
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              {/* Left Info */}
+                              <div className="flex items-start gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-[#EEF0FF] text-[#6478E8] flex items-center justify-center shrink-0 mt-0.5">
+                                  <Building2 className="w-5 h-5" />
+                                </div>
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <h4 className="text-sm font-bold text-[#172033]">
+                                      {batch.bank_name || 'Bank Account'}
+                                    </h4>
+                                    {batch.account_number_masked && (
+                                      <span className="text-xs font-mono text-[#697386] bg-[#F6F8FC] px-2 py-0.5 rounded-md border border-[#E6EAF0]">
+                                        {batch.account_number_masked}
+                                      </span>
+                                    )}
+                                    <Badge variant="blue" size="sm">
+                                      {batch.file_format.toUpperCase()}
+                                    </Badge>
+                                    <Badge variant="mint" size="sm">
+                                      {batch.total_rows} Transactions
+                                    </Badge>
+                                  </div>
+                                  <p className="text-xs text-[#697386] flex flex-wrap items-center gap-2">
+                                    <span className="font-medium text-[#172033]">{batch.filename}</span>
+                                    {batch.start_date && batch.end_date && (
+                                      <span>
+                                        · Period: {batch.start_date} to {batch.end_date}
+                                      </span>
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* Right Actions */}
+                              <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
+                                {batch.closing_balance !== null && batch.closing_balance !== undefined && (
+                                  <div className="text-right hidden md:block">
+                                    <span className="text-[10px] uppercase font-semibold text-[#697386] block">
+                                      Closing Balance
+                                    </span>
+                                    <span className="text-sm font-bold text-[#16865C]">
+                                      {formatINR(batch.closing_balance)}
+                                    </span>
+                                  </div>
+                                )}
+
+                                {!isConfirmingDelete ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setBatchToDelete(batch)}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-[#D9485F] bg-[#FDF2F4] hover:bg-[#FCE7EB] border border-[#D9485F]/20 hover:border-[#D9485F]/50 transition-all shadow-xs"
+                                    title="Delete statement file and roll back transactions"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete File</span>
+                                  </button>
+                                ) : (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isDeletingThis}
+                                      onClick={() => setBatchToDelete(null)}
+                                      className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#697386] hover:bg-white border border-[#CBD5E1] transition-all"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isDeletingThis}
+                                      onClick={() => handleDeleteBatch(batch.id)}
+                                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-[#D9485F] hover:bg-[#C23B51] transition-all shadow-xs"
+                                    >
+                                      {isDeletingThis ? (
+                                        <>
+                                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                          <span>Deleting...</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                          <span>Confirm Delete</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Expanded Confirmation warning when clicked */}
+                            {isConfirmingDelete && (
+                              <div className="mt-3 pt-3 border-t border-[#D9485F]/20 text-xs text-[#D9485F] flex items-start gap-2">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <div>
+                                  <span className="font-bold">Permanent Deletion Warning:</span> Deleting{' '}
+                                  <strong>{batch.filename}</strong> will safely roll back its{' '}
+                                  <strong>{batch.total_rows} transactions</strong>, purge its RAG cashflow intelligence records,
+                                  and rebalance your accounts. This action cannot be undone.
+                                </div>
+                              </div>
+                            )}
+
+                            {/* KPI Metrics row */}
+                            <div className="mt-3 pt-2.5 border-t border-[#F1F5F9] grid grid-cols-3 gap-2 text-xs">
+                              <div>
+                                <span className="text-[10px] text-[#697386] uppercase font-semibold">Total Inflows</span>
+                                <p className="font-bold text-[#16865C] mt-0.5">{formatINR(batch.total_credits)}</p>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-[#697386] uppercase font-semibold">Total Outflows</span>
+                                <p className="font-bold text-[#D9485F] mt-0.5">{formatINR(batch.total_debits)}</p>
+                              </div>
+                              <div>
+                                <span className="text-[10px] text-[#697386] uppercase font-semibold">Net Cashflow</span>
+                                <p className={`font-bold mt-0.5 ${batch.total_credits - batch.total_debits >= 0 ? 'text-[#16865C]' : 'text-[#D9485F]'}`}>
+                                  {formatINR(batch.total_credits - batch.total_debits)}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             /* Review & Preview Zone */
