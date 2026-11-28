@@ -48,13 +48,16 @@ def upgrade():
     op.create_index('ix_rag_documents_topic', 'rag_documents', ['topic'])
 
     # 2. rag_chunks table
-    embedding_col = postgresql.ARRAY(sa.Float())
     if is_postgres:
         try:
             from pgvector.sqlalchemy import Vector
             embedding_col = Vector(768)
         except ImportError:
-            pass
+            embedding_col = postgresql.ARRAY(sa.Float())
+        tsv_col = postgresql.TSVECTOR()
+    else:
+        embedding_col = sa.JSON()
+        tsv_col = sa.Text()
 
     op.create_table(
         'rag_chunks',
