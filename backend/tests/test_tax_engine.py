@@ -124,3 +124,220 @@ def test_surcharge_marginal_relief_high_income():
     assert res.surcharge == Decimal("70000.00")
     assert (res.tax_after_rebate + res.surcharge) == Decimal("1290000.00")
 
+
+# =====================================================================
+# TASK A1 TESTS: New Regime FY 2025-26 & FY 2026-27, Shims, Validation
+# =====================================================================
+
+@pytest.mark.parametrize("fy", ["2025-26", "2026-27"])
+def test_task_a1_new_regime_salaried_fy25_26_and_fy26_27(fy: str):
+    """
+    Test A: Slabs on taxable income for FY 2025-26 and FY 2026-27:
+    - gross 12,75,000 salaried -> 0
+    - gross 15,00,000 salaried -> 97,500
+    - taxable 4,00,000 -> 0; taxable 8,00,000 -> 0; taxable 12,00,000 -> 0
+    - taxable 12,10,000 -> 10,400
+    - taxable 24,00,000 -> 3,12,000
+    - taxable 30,00,000 -> 4,99,200
+    - old regime: taxable 5,00,000 -> 0; taxable 10,00,000 -> 1,17,000
+    """
+    # 1. Gross 12,75,000 salaried -> final tax 0
+    inp_1275 = TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1275000.00")
+    )
+    res_1275 = IndianTaxEngine.calculate_new_regime(inp_1275)
+    assert res_1275.total_tax_liability == Decimal("0.00")
+
+    # 2. Gross 15,00,000 salaried -> 97,500
+    inp_1500 = TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1500000.00")
+    )
+    res_1500 = IndianTaxEngine.calculate_new_regime(inp_1500)
+    assert res_1500.total_tax_liability == Decimal("97500.00")
+
+    # 3. Direct taxable income checks (freelancer with no std deduction)
+    # Taxable 4,00,000 -> 0
+    res_4L = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("400000.00")
+    ))
+    assert res_4L.total_tax_liability == Decimal("0.00")
+
+    # Taxable 8,00,000 -> 0
+    res_8L = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("800000.00")
+    ))
+    assert res_8L.total_tax_liability == Decimal("0.00")
+
+    # Taxable 12,00,000 -> 0
+    res_12L = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("1200000.00")
+    ))
+    assert res_12L.total_tax_liability == Decimal("0.00")
+
+    # Taxable 12,10,000 -> 10,400 (Marginal Relief)
+    res_1210 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("1210000.00")
+    ))
+    assert res_1210.total_tax_liability == Decimal("10400.00")
+
+    # Taxable 24,00,000 -> 3,12,000
+    res_24L = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("2400000.00")
+    ))
+    assert res_24L.total_tax_liability == Decimal("312000.00")
+
+    # Taxable 30,00,000 -> 4,99,200
+    res_30L = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("3000000.00")
+    ))
+    assert res_30L.total_tax_liability == Decimal("499200.00")
+
+    # 4. Old regime checks:
+    # Taxable 5,00,000 -> 0
+    res_old_5L = IndianTaxEngine.calculate_old_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("500000.00")
+    ))
+    assert res_old_5L.total_tax_liability == Decimal("0.00")
+
+    # Taxable 10,00,000 -> 1,17,000
+    res_old_10L = IndianTaxEngine.calculate_old_regime(TaxCalculationInput(
+        financial_year=fy,
+        taxpayer_type="freelancer",
+        other_income=Decimal("1000000.00")
+    ))
+    assert res_old_10L.total_tax_liability == Decimal("117000.00")
+
+
+def test_task_a1_snapshot_existing_behaviour_legacy_shim():
+    """
+    Test B: Snapshot tests of EXISTING behaviour through the legacy shim (must not change):
+    - assessment_year '2025-26': gross 12,75,000 -> 83,200; gross 15,00,000 -> 1,30,000; taxable 12,10,000 -> 85,280
+    - assessment_year '2024-25': gross 12,75,000 -> 98,800; gross 15,00,000 -> 1,45,600
+    """
+    # AY 2025-26 (= FY 2024-25)
+    r_ay25_1275 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2025-26",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1275000.00")
+    ))
+    assert r_ay25_1275.total_tax_liability == Decimal("83200.00")
+
+    r_ay25_1500 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2025-26",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1500000.00")
+    ))
+    assert r_ay25_1500.total_tax_liability == Decimal("130000.00")
+
+    r_ay25_1210 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2025-26",
+        taxpayer_type="freelancer",
+        other_income=Decimal("1210000.00")
+    ))
+    assert r_ay25_1210.total_tax_liability == Decimal("85280.00")
+
+    # AY 2024-25 (= FY 2023-24)
+    r_ay24_1275 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2024-25",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1275000.00")
+    ))
+    assert r_ay24_1275.total_tax_liability == Decimal("98800.00")
+
+    r_ay24_1500 = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2024-25",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1500000.00")
+    ))
+    assert r_ay24_1500.total_tax_liability == Decimal("145600.00")
+
+
+def test_task_a1_shim_validation_and_error_handling():
+    """
+    Test C: Shim and validation:
+    - assessment_year '2026-27' gives the same result as financial_year '2025-26'
+    - conflicting year parameters raise
+    - no year raises
+    - unsupported year ('2030-31') raises
+    - tools accept financial_year and reject missing year
+    """
+    from app.finance.tax.tax_rules import resolve_financial_year
+
+    # AY 2026-27 maps to FY 2025-26
+    r_ay = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        assessment_year="2026-27",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1500000.00")
+    ))
+    r_fy = IndianTaxEngine.calculate_new_regime(TaxCalculationInput(
+        financial_year="2025-26",
+        taxpayer_type="salaried",
+        gross_annual_salary=Decimal("1500000.00")
+    ))
+    assert r_ay.total_tax_liability == r_fy.total_tax_liability == Decimal("97500.00")
+
+    # Conflicting year parameters raise ValueError
+    with pytest.raises(ValueError, match="Conflicting"):
+        TaxCalculationInput(financial_year="2025-26", assessment_year="2025-26")
+
+    # No year raises ValidationError / ValueError
+    with pytest.raises(ValueError, match="financial_year is required"):
+        resolve_financial_year(None, None, None)
+
+    # Unsupported year raises
+    with pytest.raises(ValueError, match="Unsupported"):
+        resolve_financial_year(financial_year="2030-31")
+
+    # Tool execution with financial_year
+    from app.ai.tools_registry import execute_core_tool
+    res_tool = execute_core_tool(
+        tool_name="run_tax_comparison",
+        args_dict={"financial_year": "2025-26", "gross_income": 1500000.0}
+    )
+    assert res_tool["status"] == "success"
+    assert res_tool["new_regime"]["total_tax"] == 97500.0
+
+    # Tool execution with missing financial_year raises/returns error
+    res_tool_missing = execute_core_tool(
+        tool_name="run_tax_comparison",
+        args_dict={"gross_income": 1500000.0}
+    )
+    assert res_tool_missing["status"] == "error"
+
+
+def test_task_a1_tax_rules_and_engine_consistency():
+    """Test D: Consistency: tax_rules constants and engine results agree for every supported year."""
+    from app.finance.tax.tax_rules import get_rules, SUPPORTED_FINANCIAL_YEARS
+
+    for fy in SUPPORTED_FINANCIAL_YEARS:
+        rules = get_rules(fy)
+        inp = TaxCalculationInput(financial_year=fy, taxpayer_type="salaried", gross_annual_salary=Decimal("1000000.00"))
+        res_new = IndianTaxEngine.calculate_new_regime(inp)
+        res_old = IndianTaxEngine.calculate_old_regime(inp)
+
+        # Standard deduction agreement
+        assert res_new.standard_deduction == rules.new_regime_std_deduction
+        assert res_old.standard_deduction == rules.old_regime_std_deduction
+
+        # Slab agreement
+        assert len(res_new.slab_details) <= len(rules.new_regime_slabs)
+
+

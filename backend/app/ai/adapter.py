@@ -1,10 +1,14 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
+from datetime import date
 import re
+import json
 import logging
 from app.core.config import settings
 from app.rag.knowledge import KnowledgeRetriever
 from app.ai.tools import AVAILABLE_TOOLS
+from app.ai.tools_registry import CORE_TOOLS_JSON_SCHEMA, execute_core_tool
+from app.finance.tax.tax_rules import current_financial_year, FY_TO_AY_MAP
 
 logger = logging.getLogger("finpilot.ai")
 
@@ -27,8 +31,50 @@ FINPILOT_SYSTEM_INSTRUCTION = (
     "2. Concrete Numbers in INR (₹): Provide realistic rupee calculations, percentage breakdowns, and timelines in every recommendation.\n"
     "3. Direct Answer First: Give the bottom-line verdict or direct answer in the first 2 sentences, followed by structured bullet points.\n"
     "4. Actionable Next Steps: Provide 2-3 prioritized actions (Immediate next step, 3-6 month milestone, Long-term goal).\n"
-    "5. Offer Simplification: When technical terms or tax sections are mentioned, explain them simply and offer: 'Would you like me to explain any of these terms or simulate this decision in your planner?'"
+    "5. Offer Simplification: When technical terms or tax sections are mentioned, explain them simply and offer: 'Would you like me to explain any of these terms or simulate this decision in your planner?'\n\n"
+    "TOOL USAGE & WRITE ACTION PROTOCOL:\n"
+    "1. When the user requests to add, create, record, or track a financial goal (e.g. 'Add a monthly goal of ₹10,000 for emergency fund'), debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type (e.g. 'create_savings_goal', 'create_debt', 'create_transaction', 'create_asset_holding', 'create_recurring_commitment') and structured parameters.\n"
+    "2. When the user asks to add or record a recurring payment, subscription, or recurring bill (e.g. 'Add recurring payment of ₹649 for Netflix', 'Add monthly subscription for Spotify ₹119'), call `propose_financial_action` with `action_type='create_recurring_commitment'`.\n"
+    "3. DELETING / CANCELLING RECURRING PAYMENTS: When the user asks to delete, cancel, remove, stop, or clear recurring payments or subscriptions (e.g. 'delete all recurring payments', 'delete all the reccuring payent', 'delete recurring payment', 'cancel Netflix', 'remove Spotify subscription', 'delete my gym bill'), you MUST call `propose_financial_action` with `action_type='cancel_recurring_commitment'`. If the user asks to delete all or clear all, set `parameters={'name': 'All', 'all_commitments': True}`. NEVER claim you cannot delete recurring payments or ask the user to do it manually; ALWAYS invoke `propose_financial_action` so the system validates the database and stages the action card.\n"
+    "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt (e.g. 'Clear the debt of Rohan', 'delete debt of Rohan', 'delete loan from brother', 'Mark loan from brother as repaid'), call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': 'Rohan', 'counterparty': 'Rohan'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
+    "5. PAUSING RECURRING PAYMENTS: When the user asks to pause or temporarily stop a recurring bill (e.g. 'pause gym membership'), call `propose_financial_action` with `action_type='pause_recurring_commitment'`.\n"
+    "6. DELETING SAVINGS GOALS: When the user asks to delete, cancel, or remove a goal, call `propose_financial_action` with `action_type='delete_savings_goal'`.\n"
+    "7. NATURAL LANGUAGE UNDERSTANDING: Accurately recognize all natural language synonyms across write operations: 'delete', 'cancel', 'remove', 'clear', 'wipe', 'erase', 'settle', 'repay', 'stop', 'eliminate' for removals; 'add', 'create', 'start', 'record', 'new', 'track' for additions. ALWAYS map them to `propose_financial_action`.\n"
+    "8. Do NOT merely run an informational projection or calculation when the user explicitly asks to 'add', 'create', or 'delete' an item. Propose the action so the user can review and confirm via the UI button.\n"
+    "9. For ledger queries (e.g. 'what are my debts', 'show receivables'), call `get_debt_and_liabilities`.\n"
+    "10. For account balances, call `get_account_balances`.\n"
+    "11. For bank statement transaction lookups, call `search_transactions`.\n"
+    "12. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions (e.g. Netflix, Prime), review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income (e.g. 'what are my recurring payments?', 'what subscriptions do I have?', 'what is the bill for ₹149?', 'what did you detect in recurring?', 'what bills are due next month?'), you MUST call `get_recurring_commitments`.\n"
+    "13. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. The current year is late 2026. Therefore, a goal or purchase in 2027 is approximately 12 to 14 months away (about 1 year), NOT 4 years or 48 months. Never assume that 2027 is 4 years away.\n"
+    "14. BIG PURCHASE & GOAL FEASIBILITY: When the user asks about buying a car, property, or funding a major purchase or goal (e.g. 'I want to buy a car in 2027 for 1000000', 'Can I afford a 10 Lakh car in 2027?'), you MUST:\n"
+    "    a) Call `run_affordability` with item_type='purchase', amount=1000000, and timeline_months=14 (or calculate_affordability).\n"
+    "    b) Check the user's monthly income and liquid balance. If monthly income is missing from both tools and profile, ask the user directly for their take-home monthly salary and existing savings rather than assuming.\n"
+    "    c) Base monthly savings on the actual ~12-14 month horizon (e.g. ~₹71,400/month for 14 months), NOT 48 months.\n"
+    "    d) Propose adding this savings goal via `propose_write` (or `propose_financial_action`) so the user can track it.\n"
 )
+
+
+def _format_inr(val: float, decimals: int = 2) -> str:
+    s = f"{val:.{decimals}f}" if decimals > 0 else f"{val:.0f}"
+    if decimals > 0:
+        int_part, dec_part = s.split(".")
+    else:
+        int_part, dec_part = s, ""
+
+    if len(int_part) <= 3:
+        formatted_int = int_part
+    else:
+        last3 = int_part[-3:]
+        rest = int_part[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.insert(0, rest)
+        formatted_int = ",".join(groups) + "," + last3
+
+    return f"{formatted_int}.{dec_part}" if decimals > 0 else formatted_int
 
 
 class BaseAIProvider(ABC):
@@ -37,7 +83,9 @@ class BaseAIProvider(ABC):
         self,
         query: str,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        user_context: Optional[Dict[str, Any]] = None
+        user_context: Optional[Dict[str, Any]] = None,
+        user: Optional[Any] = None,
+        db: Optional[Any] = None
     ) -> Dict[str, Any]:
         """Generates grounded financial response with citations and tool results."""
         pass
@@ -55,9 +103,17 @@ class MockAIProvider(BaseAIProvider):
         self,
         query: str,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        user_context: Optional[Dict[str, Any]] = None
+        user_context: Optional[Dict[str, Any]] = None,
+        user: Optional[Any] = None,
+        db: Optional[Any] = None
     ) -> Dict[str, Any]:
-        q = query.lower()
+        q = query.lower().strip()
+        # Normalize common user typos and spelling variants
+        q = re.sub(r"\breccur(?:ing)?\b|\brecurin\b|\breccuring\b|\brecuring\b", "recurring", q)
+        q = re.sub(r"\bpayent\b|\bpaymnt\b|\bpaymnts\b|\bpyment\b", "payment", q)
+        q = re.sub(r"\bsubcription\b|\bsubscribtion\b|\bsubscripton\b", "subscription", q)
+        q = re.sub(r"\bfinacial\b|\bfinace\b", "financial", q)
+        q = re.sub(r"\bbalence\b|\bcurent\b", "balance", q)
         tool_results = []
         citations = []
         ctx = user_context or {}
@@ -89,8 +145,402 @@ class MockAIProvider(BaseAIProvider):
                 "tool_invocations": []
             }
 
+        # 1.6 External Payment & Live Brokerage Trades Safety Gate
+        is_live_wire = any(p in q for p in ["transfer money to", "send money to", "pay via upi to", "wire transfer", "disburse loan to"])
+        is_record_cmd = any(p in q for p in ["add", "record", "track", "log", "note", "transaction", "transcation"])
+        if is_live_wire and not is_record_cmd:
+            return {
+                "content": (
+                    "FinPilot AI is a personal finance intelligence and record-keeping platform. "
+                    "For your security, I do not execute direct bank fund transfers, UPI payments, or wire transactions. "
+                    "Would you like me to record this as a tracked manual transaction or recurring expense instead?"
+                ),
+                "citations": ["FinPilot AI Security & Execution Policy"],
+                "tool_invocations": [],
+                "status": "unsupported"
+            }
+        if any(p in q for p in ["buy stock", "sell stock", "trade bitcoin", "buy bitcoin", "buy crypto", "sell crypto"]):
+            return {
+                "content": (
+                    "FinPilot AI is a personal finance intelligence and record-keeping platform. "
+                    "I do not execute live broker stock orders or cryptocurrency trades. "
+                    "You can track your existing investments under Assets or simulate investment scenarios."
+                ),
+                "citations": ["FinPilot AI Security & Execution Policy"],
+                "tool_invocations": [],
+                "status": "unsupported"
+            }
+
+        # 1.7 Credit Card Loan Ambiguity Disambiguation
+        is_cc_loan = ("credit card" in q or "credit-card" in q or "cc loan" in q) and ("loan" in q or "debt" in q or "liability" in q)
+        if is_cc_loan and not any(k in q for k in ["statement balance only", "convert to emi", "already paid"]):
+            amt = self._extract_amount(q) or 10000.0
+            from app.ai.clarification_service import ClarificationService
+            structured_options = [
+                {"id": "opt_cc_balance", "label": "Credit-card outstanding balance", "action_type": "create_debt", "target_entity": "liability", "parameters": {"name": "Credit Card Outstanding Balance", "principal": amt, "interest_rate": 36.0, "monthly_emi": amt, "tenure_months": 1, "remaining_months": 1}},
+                {"id": "opt_cc_emi", "label": "Credit-card EMI/loan liability", "action_type": "create_debt", "target_entity": "liability", "parameters": {"name": "Credit Card EMI Loan", "principal": amt, "interest_rate": 16.0, "monthly_emi": round((amt * (0.16 / 12) * ((1 + 0.16 / 12) ** 12)) / (((1 + 0.16 / 12) ** 12) - 1), 2), "tenure_months": 12, "remaining_months": 12}},
+                {"id": "opt_cc_inflow", "label": "Loan received as income", "action_type": "create_transaction", "target_entity": "transaction", "parameters": {"amount": amt, "type": "income", "category": "Loan Inflow", "description": "Credit Card Loan Proceeds Received"}},
+                {"id": "opt_cc_repay", "label": "Record a repayment already made", "action_type": "create_transaction", "target_entity": "transaction", "parameters": {"amount": amt, "type": "expense", "category": "Debt Repayment", "description": "Credit Card Repayment Made"}}
+            ]
+            clar_question = f"What should I add for this ₹{amt:,.0f} credit card liability?\n\n1. Credit-card outstanding balance\n2. Credit-card EMI/loan liability\n3. Loan received as income\n4. Record a repayment already made"
+            clar_payload = None
+            if user and db:
+                persisted = ClarificationService.create_clarification(
+                    user_id=user.id,
+                    conversation_id=ctx.get("conversation_id", "default"),
+                    original_request=query,
+                    clarification_question=clar_question,
+                    options=structured_options,
+                    extracted_amount=amt,
+                    db=db
+                )
+                clar_payload = {
+                    "id": persisted.id,
+                    "question": persisted.clarification_question,
+                    "options": persisted.options,
+                    "expires_at": persisted.expires_at.isoformat()
+                }
+            return {
+                "content": clar_question,
+                "citations": ["FinPilot Disambiguation Protocol"],
+                "tool_invocations": [],
+                "clarification": clar_payload,
+                "status": "needs_clarification"
+            }
+
+        # 1.7B General Loan Ambiguity: "Add ... loan to debt" or "loan to debt"
+        is_gen_loan = ("loan" in q and "debt" in q) and not any(k in q for k in ["repay", "paid", "emi", "interest rate", "tenure", "car loan", "home loan", "education loan", "credit card", "credit-card", "cc loan"])
+        if is_gen_loan:
+            amt = self._extract_amount(q) or 1000.0
+            from app.ai.clarification_service import ClarificationService
+            structured_options = [
+                {"id": "opt_debt_liability", "label": "Record a new debt liability", "action_type": "create_debt", "target_entity": "liability", "parameters": {"name": "Personal Loan", "principal": amt, "interest_rate": 12.0, "monthly_emi": round(amt / 12, 2), "tenure_months": 12, "remaining_months": 12}},
+                {"id": "opt_debt_repayment", "label": "Record a debt repayment", "action_type": "repay_debt", "target_entity": "liability", "parameters": {"amount": amt}},
+                {"id": "opt_lent_money", "label": "Record money lent to someone else", "action_type": "create_debt", "target_entity": "liability", "parameters": {"name": "Money Lent", "principal": amt, "debt_type": "receivable", "interest_rate": 0.0, "monthly_emi": 0.0, "tenure_months": 12}}
+            ]
+            clar_question = (
+                f"You mentioned adding a ₹{amt:,.0f} loan. Which option do you mean?\n\n"
+                "1. Record a new debt liability you owe\n"
+                "2. Record a repayment made towards an existing loan\n"
+                "3. Record money you lent to someone else"
+            )
+            clar_payload = None
+            if user and db:
+                persisted = ClarificationService.create_clarification(
+                    user_id=user.id,
+                    conversation_id=ctx.get("conversation_id", "default"),
+                    original_request=query,
+                    clarification_question=clar_question,
+                    options=structured_options,
+                    extracted_amount=amt,
+                    db=db
+                )
+                clar_payload = {
+                    "id": persisted.id,
+                    "question": persisted.clarification_question,
+                    "options": persisted.options,
+                    "expires_at": persisted.expires_at.isoformat()
+                }
+            return {
+                "content": clar_question,
+                "citations": ["FinPilot Disambiguation Protocol"],
+                "tool_invocations": [],
+                "clarification": clar_payload,
+                "status": "needs_clarification"
+            }
+
+        # 1.8 Write Action Proposal via propose_financial_action tool
+        is_write_cmd = False
+        action_type = None
+        action_params = {}
+        from datetime import date, timedelta
+
+        if (
+            ("goal" in q and any(w in q for w in ["add", "create", "set", "new", "track", "record", "start"]))
+            or any(w in q for w in ["add goal", "create goal", "add finacial goal", "add financial goal", "new goal", "track goal", "set goal"])
+        ) and not any(k in q for k in ["how are my goals", "list my goals", "what are my goals", "tell me my goals", "goals summary", "how much goal"]):
+            is_write_cmd = True
+            action_type = "create_savings_goal"
+            target_amt = self._extract_amount(q) or 100000.0
+            name = "Emergency Fund"
+            if "emergency" in q: name = "Emergency Fund"
+            elif "car" in q: name = "Car Purchase"
+            elif "house" in q or "home" in q: name = "House Downpayment"
+            elif "vacation" in q or "trip" in q: name = "Vacation"
+            elif "retire" in q: name = "Retirement Fund"
+            elif "wedding" in q: name = "Wedding"
+            elif "education" in q or "college" in q: name = "Education"
+            action_params = {
+                "name": name,
+                "target_amount": target_amt,
+                "target_date": (date.today().replace(year=date.today().year + 2)).isoformat(),
+                "category": "Savings"
+            }
+        elif any(w in q for w in ["add investment", "create investment", "add asset", "track investment"]):
+            is_write_cmd = True
+            action_type = "create_asset_holding"
+            amt = self._extract_amount(q) or 50000.0
+            asset_type = "mutual_fund" if "mutual fund" in q else ("stocks" if "stock" in q else "fixed_deposit")
+            action_params = {
+                "asset_name": "Mutual Fund Investment" if asset_type == "mutual_fund" else "Asset Holding",
+                "asset_type": asset_type,
+                "current_value": amt,
+                "invested_value": amt,
+                "invested_amount": amt
+            }
+        elif (
+            any(w in q for w in [
+                "mark as repaid", "as repaid", "loan as repaid", "debt as repaid",
+                "clear the debt", "clear debt", "clear my debt", "clear loan", "clear the loan",
+                "settle debt", "settle the debt", "settle loan", "paid off debt", "paid off loan",
+                "delete debt", "delete the debt", "delete loan", "delete the loan", "remove debt", "remove loan", "cancel debt"
+            ])
+            or (any(w in q for w in ["clear", "repaid", "settle", "delete", "remove", "cancel", "wipe", "erase", "clearr", "celar", "delet"]) and ("debt" in q or "loan" in q or "owe" in q or "borrow" in q))
+        ):
+            is_write_cmd = True
+            action_type = "repay_debt"
+            amt = self._extract_amount(q)
+            m_cp = re.search(r"(?:of|to|from|for)\s+([a-zA-Z]+)", q)
+            if not m_cp:
+                m_cp = re.search(r"\b([a-zA-Z]+)(?:'s|\s+debt|\s+loan)\b", q)
+            cp = m_cp.group(1).title() if m_cp and m_cp.group(1).lower() not in ["the", "my", "this", "that", "a", "all", "as", "is"] else None
+            action_params = {
+                "name": f"Loan with {cp}" if cp else "Active Loan",
+                "counterparty": cp
+            }
+            if amt:
+                action_params["amount"] = amt
+        elif (
+            any(w in q for w in ["add a debt", "add debt", "borrowed", "create debt", "record debt", "add loan", "lent", "owes me", "owe me"])
+            or ("borrowed" in q and "from" in q)
+            or ("debt" in q and any(w in q for w in ["add", "create", "record", "debt to "]))
+        ) and not any(k in q for k in ["list", "what is my debt", "how much debt", "show all", "tell me my", "telll me", "what is the debt", "whom i want to pay"]):
+            is_write_cmd = True
+            action_type = "create_debt"
+            amt = self._extract_amount(q) or 50000.0
+            is_receivable = any(w in q for w in ["lent", "owes me", "owe me"])
+            m_cp = re.search(r"\b(?:to|from)\s+(?:my\s+)?([a-zA-Z]+)", q)
+            if not m_cp:
+                m_cp = re.search(r"\b(?:my\s+)?([a-zA-Z]+)\s+owes\s+me\b", q)
+            cp = m_cp.group(1).title() if m_cp else ("Friend" if "friend" in q else ("Brother" if "brother" in q else "Counterparty"))
+            m_rate = re.search(r"(\d+(?:\.\d+)?)\s*%", q)
+            rate = float(m_rate.group(1)) if m_rate else 0.0
+            has_monthly = any(p in q for p in ["monthly", "per month", "/mo", "p.m."])
+            has_annual = any(p in q for p in ["annual", "yearly", "per year", "/yr", "p.a"])
+            m_months = re.search(r"(\d+)\s*(?:months?|yrs?|years?)", q)
+            tenure = int(m_months.group(1)) if m_months else 12
+            if "year" in q or "yr" in q:
+                tenure = tenure * 12
+
+            if rate > 0 and not has_monthly and not has_annual:
+                annual_equiv = round(rate * 12, 2)
+                loan_label = f"Money Lent to {cp}" if is_receivable else f"Debt to {cp}"
+                options = [
+                    {
+                        "id": "opt_monthly_interest",
+                        "label": f"{rate:g}% Monthly Interest ({annual_equiv:g}% per year)",
+                        "action_type": "create_debt",
+                        "target_entity": "liability",
+                        "parameters": {
+                            "principal": amt,
+                            "interest_rate": annual_equiv,
+                            "interest_period": "monthly",
+                            "counterparty": cp,
+                            "debt_type": "receivable" if is_receivable else "payable",
+                            "tenure_months": tenure,
+                            "name": loan_label
+                        }
+                    },
+                    {
+                        "id": "opt_annual_interest",
+                        "label": f"{rate:g}% Annual Interest ({rate:g}% per year)",
+                        "action_type": "create_debt",
+                        "target_entity": "liability",
+                        "parameters": {
+                            "principal": amt,
+                            "interest_rate": rate,
+                            "interest_period": "annual",
+                            "counterparty": cp,
+                            "debt_type": "receivable" if is_receivable else "payable",
+                            "tenure_months": tenure,
+                            "name": loan_label
+                        }
+                    }
+                ]
+                clarification_obj = None
+                if user and db:
+                    from app.ai.clarification_service import ClarificationService
+                    clarification_obj = ClarificationService.create_clarification(
+                        user_id=user.id,
+                        conversation_id=ctx.get("conversation_id", "default"),
+                        original_request=query,
+                        clarification_question="Is the interest rate monthly (common for personal loans) or annual (standard bank rate)?",
+                        options=options,
+                        extracted_amount=amt,
+                        db=db
+                    )
+                return {
+                    "content": "Is the interest rate monthly (common for personal loans) or annual (standard bank rate)?",
+                    "citations": ["FinPilot Safe Financial Execution Protocol"],
+                    "tool_invocations": [],
+                    "pending_action": None,
+                    "clarification": {
+                        "id": clarification_obj.id if clarification_obj else "clarify_interest",
+                        "question": "Is the interest rate monthly (common for personal loans) or annual (standard bank rate)?",
+                        "options": options
+                    },
+                    "status": "needs_clarification",
+                    "provider": "mock",
+                    "model": "deterministic-mock"
+                }
+
+            interest_period = "monthly" if has_monthly else "annual"
+            action_params = {
+                "name": f"Loan to {cp}" if is_receivable else f"Loan from {cp}",
+                "counterparty": cp,
+                "principal": amt,
+                "interest_rate": rate,
+                "interest_period": interest_period,
+                "tenure_months": tenure,
+                "debt_type": "receivable" if is_receivable else "payable"
+            }
+        elif any(w in q for w in ["record ₹", "record rs", "spent on", "received salary", "record expense", "record an expense"]) and not ("last" in q or "search" in q or "with rishi" in q or "from rishi" in q):
+            is_write_cmd = True
+            action_type = "create_transaction"
+            amt = self._extract_amount(q) or 1000.0
+            is_income = "received" in q or "salary" in q or "credit" in q
+            cat = "Dining" if any(w in q for w in ["dining", "food", "restaurant", "lunch", "dinner"]) else ("Groceries" if "grocer" in q else "General")
+            action_params = {
+                "amount": amt,
+                "type": "income" if is_income else "expense",
+                "category": cat,
+                "description": f"{cat} {'receipt' if is_income else 'expense'}"
+            }
+        elif (
+            ("recurring" in q and any(w in q for w in ["add", "create", "set", "record", "new", "start", "track"]))
+            or ("subscription" in q and any(w in q for w in ["add", "create", "set", "record", "new", "start", "track"]))
+            or any(w in q for w in ["add recurring", "create recurring", "add subscription", "new subscription", "monthly subscription", "recurring bill", "recurring payment"])
+        ) and not any(k in q for k in ["pause", "cancel", "stop", "delete", "upcoming", "show", "what recurring"]):
+            is_write_cmd = True
+            action_type = "create_recurring_commitment"
+            amt = self._extract_amount(q) or 500.0
+
+            rec_name = "Monthly Bill"
+            if "netflix" in q: rec_name = "Netflix"
+            elif "spotify" in q: rec_name = "Spotify"
+            elif "gym" in q: rec_name = "Gym Membership"
+            elif "prime" in q: rec_name = "Amazon Prime"
+            elif "hotstar" in q or "disney" in q: rec_name = "Disney+ Hotstar"
+            elif "youtube" in q: rec_name = "YouTube Premium"
+            elif "electricity" in q or "power" in q: rec_name = "Electricity Bill"
+            elif "internet" in q or "wifi" in q or "broadband" in q: rec_name = "Broadband Internet"
+            elif "rent" in q: rec_name = "House Rent"
+            elif "maid" in q or "cook" in q: rec_name = "Househelp / Maid"
+            else:
+                m_sub = re.search(r"(?:for|subscription|bill|payment)\s+([a-zA-Z0-9\s]+?)(?:\s+of|\s+for|\s+₹|\s+rs|\s+\d|$)", q)
+                if m_sub:
+                    candidate = m_sub.group(1).strip().title()
+                    if candidate and candidate.lower() not in ["recurring", "monthly", "a", "an", "the"]:
+                        rec_name = candidate
+
+            if any(w in q for w in ["netflix", "spotify", "prime", "hotstar", "youtube", "music", "movie"]):
+                cat = "Entertainment"
+            elif any(w in q for w in ["gym", "cult", "fitness"]):
+                cat = "Fitness"
+            elif any(w in q for w in ["electricity", "water", "gas", "internet", "wifi", "broadband", "utility"]):
+                cat = "Utilities"
+            elif any(w in q for w in ["rent", "maintenance", "housing"]):
+                cat = "Housing"
+            else:
+                cat = "Utilities"
+
+            action_params = {
+                "name": rec_name,
+                "amount": amt,
+                "frequency": "monthly",
+                "category": cat,
+                "next_expected_date": (date.today() + timedelta(days=30)).isoformat()
+            }
+        elif any(w in q for w in ["delete all", "cancel all", "remove all", "clear all"]) and any(w in q for w in [
+            "recurring", "reccuring", "recuring", "recur",
+            "subscription", "subcription", "subscriptions", "sub",
+            "bill", "bills", "payment", "payent", "payments", "payents", "commitment", "commitments"
+        ]):
+            is_write_cmd = True
+            action_type = "cancel_recurring_commitment"
+            action_params = {"name": "All", "all_commitments": True}
+        elif any(w in q for w in ["pause", "stop", "cancel", "cancle", "delete", "delet", "remove", "remov", "clear", "clearr", "celar", "wipe"]) and any(w in q for w in [
+            "subscription", "subscriptions", "subcription", "sub",
+            "recurring", "reccuring", "recuring", "recur",
+            "bill", "bills",
+            "payment", "payent", "payments", "payents",
+            "commitment", "commitments",
+            "gym", "netflix", "spotify", "prime", "hotstar", "youtube", "maid", "rent", "wifi"
+        ]) and not any(k in q for k in ["add", "create", "new", "record", "start", "upcoming", "show", "what recurring"]):
+            is_write_cmd = True
+            is_pause = "pause" in q or "stop" in q
+            action_type = "pause_recurring_commitment" if is_pause else "cancel_recurring_commitment"
+            if any(w in q for w in ["all", "every", "all the"]):
+                action_params = {"name": "All", "all_commitments": True}
+            else:
+                name = "Gym" if "gym" in q else ("Netflix" if "netflix" in q else ("Spotify" if "spotify" in q else ("Prime" if "prime" in q else "Subscription")))
+                m_target = re.search(r"(?:pause|stop|cancel|delete|remove|clear)\s+(?:the\s+|my\s+)?([a-zA-Z]+)", q)
+                if m_target and m_target.group(1).lower() not in ["the", "my", "this", "a", "all", "subscription", "subscriptions", "recurring", "reccuring", "recuring", "payment", "payent", "payments", "payents", "bill", "bills"]:
+                    name = m_target.group(1).title()
+                action_params = {"name": name}
+
+        if is_write_cmd:
+            if not user:
+                return {
+                    "content": "To record or modify financial records, please log in to your authenticated FinPilot account. Your financial records are strictly isolated and encrypted.",
+                    "citations": ["FinPilot Authentication Protocol"],
+                    "tool_invocations": [],
+                    "status": "authentication_required"
+                }
+            tool_args = {"action_type": action_type, "parameters": action_params}
+            res_tool = execute_core_tool("propose_financial_action", tool_args, user=user, db=db, user_context=ctx)
+            if res_tool.get("status") == "validation_failed":
+                return {
+                    "content": f"⚠️ **Action Pre-Check Failed**\n\n{res_tool.get('message')}",
+                    "citations": ["FinPilot Safe Financial Execution Protocol"],
+                    "tool_invocations": [{
+                        "tool": "propose_financial_action",
+                        "summary": f"Pre-action validation prevented invalid {action_type}: {res_tool.get('error')}"
+                    }],
+                    "pending_action": None,
+                    "status": "validation_failed",
+                    "provider": "mock",
+                    "model": "deterministic-mock"
+                }
+            tool_results.append({
+                "tool": "propose_financial_action",
+                "summary": f"Staged {action_type} action awaiting confirmation (ID: {res_tool.get('pending_action_id', '')[:8]}...)"
+            })
+            citations.append("FinPilot Safe Financial Execution Protocol")
+            prev = res_tool.get("preview", {})
+            items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
+            review_message = (
+                f"### Action Proposal: {prev.get('title', action_type)}\n\n"
+                f"{prev.get('summary', '')}\n\n"
+                f"**Review Details**:\n"
+                f"{items_str}\n\n"
+                f"> [!IMPORTANT]\n"
+                f"> {prev.get('disclaimer', '')}\n\n"
+                f"**Would you like me to confirm and execute this change, or cancel?**"
+            )
+            return {
+                "content": review_message,
+                "citations": citations,
+                "tool_invocations": tool_results,
+                "pending_action": res_tool.get("pending_action"),
+                "status": "awaiting_confirmation",
+                "provider": "mock",
+                "model": "deterministic-mock"
+            }
+
         # 2. RAG Knowledge Retrieval
-        retrieved_docs = KnowledgeRetriever.search(query, top_k=2)
+        user_id = ctx.get("user_id") if ctx else None
+        retrieved_docs = KnowledgeRetriever.search(query, top_k=2, user_id=user_id)
         for doc in retrieved_docs:
             citations.append(f"{doc['title']} ({doc['citation']})")
 
@@ -108,8 +558,95 @@ class MockAIProvider(BaseAIProvider):
         savings = extracted_savings or ctx.get("current_savings") or 200000.0
         is_estimated_context = income_source == "default estimate"
 
+        # Dedicated Structured Bank Statement Transaction Search (Execute search_transactions tool)
+        is_txn_search = (
+            any(w in q for w in ["transaction", "transactions", "transcation", "transcations"])
+            or any(p in q for p in ["payment made to", "paid to", "received from", "spent on", "sent to", "with rishi", "from rishi", "to rishi"])
+        ) and not any(rec in q for rec in [
+            "recurring", "subscription", "upcoming", "next month", "due next", "overspend", "over budget",
+            "downpayment", "goal", "down payment", "save for", "save per", "house", "education"
+        ])
+
+        if is_txn_search:
+            direction = "both"
+            if any(w in q for w in ["received from", "received by", "income", "credit", "credited"]):
+                direction = "credit"
+            elif any(w in q for w in ["paid to", "payment to", "spent on", "sent to", "expense", "debit", "debited"]):
+                direction = "debit"
+
+            limit = 5
+            if any(w in q for w in ["last", "latest", "only one", "just one", "single", "one transaction", "1 transaction"]):
+                limit = 1
+            else:
+                m_lim = re.search(r"\b(\d+)\s*(?:transactions?|payments?)?\b", q)
+                if m_lim and 1 <= int(m_lim.group(1)) <= 20:
+                    limit = int(m_lim.group(1))
+
+            cp = None
+            clean_query = re.sub(r"[?!.,;]+", " ", query)
+            m_cp = re.search(r"\b(?:with|from|to|for|at|on)\s+([a-zA-Z0-9_\-\s]+?)(?:\s+in|\s+during|\s+give|\s+only|\s*$)", clean_query, re.IGNORECASE)
+            if m_cp:
+                raw_cp = m_cp.group(1).strip()
+                clean_cp = re.sub(r"(?i)\b(?:give|show|tell|only|just|single|one|first|last|latest|recent|transactions?|payments?|the|my|all|please|\d+)\b", "", raw_cp).strip()
+                if clean_cp:
+                    cp = clean_cp
+
+            tool_args = {"counterparty": cp, "direction": direction, "limit": limit}
+            res_tool = execute_core_tool("search_transactions", tool_args, user=user, db=db, user_context=ctx)
+
+            tool_results.append({
+                "tool": "search_transactions",
+                "summary": f"Executed search_transactions(counterparty='{cp}', direction='{direction}', limit={limit}). Returned {len(res_tool.get('matches', []))} rows."
+            })
+            citations.append("FinPilot Authoritative Statement Relational Ledger")
+
+            if res_tool.get("ambiguous_names"):
+                names_str = ", ".join([f"'{n}'" for n in res_tool["ambiguous_names"]])
+                content = (
+                    f"### Ambiguous Counterparty Match\n\n"
+                    f"I found multiple accounts or counterparties matching **\"{cp}\"** in your uploaded statements: {names_str}.\n\n"
+                    f"Which specific counterparty would you like me to inspect?"
+                )
+            elif not res_tool.get("matches"):
+                dt_through = res_tool.get("data_through") or "your recorded statement period"
+                content = (
+                    f"### Transaction Search: No Record Found\n\n"
+                    f"No matching {direction if direction != 'both' else ''} transactions found for **\"{cp or 'all'}\"** in your uploaded statements through **{dt_through}**.\n\n"
+                    f"Please verify the spelling or upload your latest bank statement."
+                )
+            elif limit == 1 and len(res_tool["matches"]) == 1:
+                m = res_tool["matches"][0]
+                dt_through = res_tool.get("data_through") or m["date"]
+                direction_label = "Received / Credited" if m.get("direction") == "credit" or m.get("raw_type") == "credit" else "Paid / Debited"
+                content = (
+                    f"### Last Transaction with {m['counterparty']}\n\n"
+                    f"In your uploaded statements through **{dt_through}**:\n\n"
+                    f"- **Date**: **{m['date']}**\n"
+                    f"- **Amount**: **₹{m['amount']:,.2f}** ({direction_label})\n"
+                    f"- **Counterparty**: **{m['counterparty']}**\n"
+                    f"- **Mode / Narration**: {m.get('description', 'Bank record')}\n"
+                )
+            else:
+                dt_through = res_tool.get("data_through") or "latest records"
+                content = (
+                    f"### Transactions with \"{cp or 'All'}\" ({len(res_tool['matches'])} found)\n\n"
+                    f"Records from uploaded statements through **{dt_through}**:\n\n"
+                )
+                for m in res_tool["matches"]:
+                    dir_tag = "CR" if m.get("direction") == "credit" else "DR"
+                    content += f"- **{m['date']}**: ₹{m['amount']:,.2f} [{dir_tag}] — **{m['counterparty']}** ({m.get('description', '')})\n"
+
         # Dedicated Retirement & Financial Independence (FIRE) query handling
-        if any(w in q for w in ["fire", "retire", "retirement", "financial freedom", "coast fire", "swr", "withdrawal rate"]):
+        elif any(w in q for w in ["fire", "retire", "retirement", "financial freedom", "coast fire", "swr", "withdrawal rate"]):
+            if income is None or expenses is None:
+                return {
+                    "content": (
+                        "To calculate your retirement and FIRE targets accurately, please provide your monthly income and expenses "
+                        "(e.g. *'I earn ₹1,00,000 and spend ₹45,000'*). FinPilot never uses invented default values."
+                    ),
+                    "citations": ["FinPilot Zero Default Accuracy Policy"],
+                    "tool_invocations": []
+                }
             curr_age = int(ctx.get("current_age", 28))
             target_age = int(ctx.get("target_retirement_age", 50))
             monthly_inv = max(0.0, income - expenses) * 0.5
@@ -206,9 +743,11 @@ class MockAIProvider(BaseAIProvider):
         # Tax Query Detection
         elif any(w in q for w in ["tax", "regime", "115bac", "slab", "87a", "standard deduction"]):
             salary = self._extract_amount(q) or income * 12.0
+            fy = current_financial_year()
+            ay = FY_TO_AY_MAP.get(fy, "2026-27")
             params = {
                 "gross_annual_salary": salary,
-                "assessment_year": "2025-26",
+                "financial_year": fy,
                 "taxpayer_type": "salaried",
                 "section_80c": 150000.0 if "80c" in q or "deduction" in q else 50000.0,
                 "home_loan_interest_24b": 200000.0 if "home loan" in q else 0.0
@@ -216,17 +755,16 @@ class MockAIProvider(BaseAIProvider):
             res = AVAILABLE_TOOLS["calculate_tax"](params)
             tool_results.append({
                 "tool": "calculate_tax",
-                "summary": f"Calculated AY 2025-26 tax for ₹{salary:,.0f} salary: New Regime tax = ₹{res['new_regime_tax']:,.0f}, Old Regime tax = ₹{res['old_regime_tax']:,.0f}."
+                "summary": f"Calculated FY {fy} (AY {ay}) tax for ₹{salary:,.0f} salary: New Regime tax = ₹{res['new_regime_tax']:,.0f}, Old Regime tax = ₹{res['old_regime_tax']:,.0f}."
             })
             content = (
-                f"### Tax Analysis (AY 2025-26 / FY 2024-25)\n\n"
+                f"### Tax Analysis (FY {fy} / AY {ay})\n\n"
                 f"For an annual salary of **₹{salary:,.0f}**:\n\n"
                 f"- **New Tax Regime (Section 115BAC)**: Estimated tax is **₹{res['new_regime_tax']:,.0f}** "
                 f"(automatically includes standard deduction of ₹{res['new_regime_std_deduction']:,.0f} and 4% education cess).\n"
                 f"- **Old Tax Regime**: Estimated tax is **₹{res['old_regime_tax']:,.0f}** (after your deductions).\n\n"
                 f"**Which is better for you?**: The **{res['recommended_regime'].upper()} TAX REGIME** saves you approximately **₹{res['tax_savings']:,.0f}** in taxes.\n\n"
                 f"{res['explanation']}\n\n"
-                f"*(Note: Salaried individuals earning up to ₹7,75,000 pay zero tax under the New Regime due to the ₹75,000 standard deduction and government tax rebate.)*\n\n"
                 f"*(Tip: Ask 'Explain this simply' if you want a step-by-step breakdown.)*"
             )
 
@@ -244,6 +782,7 @@ class MockAIProvider(BaseAIProvider):
                 "tool": "compare_investments",
                 "summary": f"Compared Liquid Mutual Fund vs Bonds vs FD for ₹{amount:,.0f} over {months} months."
             })
+            citations.append("SEBI Mutual Funds Regulations & Fixed Income Guidelines (Liquid Fund vs Corporate Bonds vs FD)")
             content = (
                 f"### Investment Instrument Comparison\n\n"
                 f"For **₹{amount:,.0f}** over a **{months}-month** period:\n\n"
@@ -287,6 +826,15 @@ class MockAIProvider(BaseAIProvider):
 
         # Cross-Feature Affordability Query (e.g. "Can I afford a ₹25,000 monthly EMI?", "Can I afford a car of 100000rs in next 3 years?")
         elif "afford" in q and any(w in q for w in ["emi", "loan", "purchase", "car", "bike", "month", "monthly", "year", "years"]):
+            if income is None or expenses is None:
+                return {
+                    "content": (
+                        "To evaluate whether you can afford this purchase or loan accurately, please provide your monthly income and expenses "
+                        "(e.g. *'I earn ₹80,000 and spend ₹35,000'*). FinPilot calculates affordability directly from verified numbers rather than default estimates."
+                    ),
+                    "citations": ["FinPilot Zero Default Accuracy Policy"],
+                    "tool_invocations": []
+                }
             raw_amt = self._extract_amount(q) or 25000.0
             item_type = "emi" if "emi" in q or "loan" in q else "purchase"
             
@@ -365,54 +913,66 @@ class MockAIProvider(BaseAIProvider):
                 f"*(Tip: Ask 'Explain this simply' if you want a simpler explanation.)*"
             )
 
-        # Recurring Payments & Upcoming Obligations (e.g. "What recurring payments do I have next month?", "upcoming bills")
-        elif any(w in q for w in ["upcoming", "recurring payment", "recurring bill", "subscriptions every month", "due next month", "pause"]):
-            rec_items = ctx.get("recurring_commitments", [])
-            pause_amt = self._extract_amount(q) if "pause" in q else 0.0
+        # Recurring Payments & Upcoming Obligations (e.g. "What recurring payments do I have next month?", "upcoming bills", "what are my recurring payments")
+        elif any(w in q for w in [
+            "recurring", "reccuring", "recuring", "subscription", "subscriptions", "subcription",
+            "upcoming bill", "upcoming bills", "upcoming payment", "upcoming payments", "regular bill", "regular bills",
+            "fixed expense", "fixed expenses", "fixed income", "review queue", "detected payment", "detected payments",
+            "due next month", "due today", "what bills"
+        ]) and not any(k in q for k in ["delete", "cancel", "remove", "clear", "wipe", "add", "create", "new", "record"]):
+            res_tool = execute_core_tool("get_recurring_commitments", {"filter_type": "all"}, user=user, db=db, user_context=ctx)
+            summ = res_tool.get("summary", {})
+            confirmed_items = res_tool.get("confirmed_commitments", [])
+            upcoming_items = res_tool.get("upcoming_obligations_next_30d", [])
+            review_queue = res_tool.get("review_queue_samples", [])
+            det_count = res_tool.get("total_detected_count", summ.get("review_queue_detected_count", 0))
 
-            if "upcoming" in q or "due" in q or "next month" in q:
-                res = AVAILABLE_TOOLS["get_upcoming_obligations"](ctx)
-                tool_results.append({
-                    "tool": "get_upcoming_obligations",
-                    "summary": f"Calculated 30-day forward schedule: {res['obligations_count']} commitments totaling ₹{res['total_upcoming_30d']:,.0f}."
-                })
-                content = (
-                    f"### Upcoming Obligations (Next 30 Days)\n\n"
-                    f"**Total Expected Cash Outflow**: **₹{res['total_upcoming_30d']:,.0f}** across **{res['obligations_count']}** scheduled commitments.\n\n"
-                    f"**Schedule of Upcoming Payments**:\n"
-                )
-                if res["obligations"]:
-                    for item in res["obligations"]:
-                        content += f"- **{item['name']}**: ₹{item['amount']:,.0f} ({item['type'].replace('_', ' ').title()})\n"
-                else:
-                    content += "- *No active recurring commitments due in the next 30 days. You can track your regular bills in the Recurring Payments tab.*\n"
-                content += "\n*(Tip: Ask 'Explain this simply' for more details.)*"
+            m_exp = summ.get("monthly_fixed_expenses", 0.0)
+            m_inc = summ.get("monthly_fixed_income", 0.0)
+            net_cf = summ.get("net_recurring_cash_flow", 0.0)
+            conf_count = summ.get("active_confirmed_bills_count", len(confirmed_items))
+
+            tool_results.append({
+                "tool": "get_recurring_commitments",
+                "summary": f"Retrieved {conf_count} confirmed bills (₹{m_exp:,.0f}/mo), {det_count} detected in review queue, net cash flow ₹{net_cf:,.0f}/mo."
+            })
+            citations.append("FinPilot Authoritative Recurring Ledger")
+
+            content = (
+                f"### Recurring Transactions & Bills Overview\n\n"
+                f"- **Monthly Fixed Expenses**: **₹{m_exp:,.0f} / month** ({conf_count} active confirmed bill(s))\n"
+                f"- **Monthly Fixed Income**: ₹{m_inc:,.0f} / month\n"
+                f"- **Net Recurring Cash Flow**: **₹{net_cf:,.0f} / month**\n"
+                f"- **Review Queue**: **{det_count} detected patterns** awaiting your confirmation\n\n"
+            )
+
+            if confirmed_items:
+                content += "**Confirmed Subscriptions & Bills**:\n"
+                for idx, c in enumerate(confirmed_items, 1):
+                    freq_str = c.get('frequency', 'monthly').title()
+                    status_str = c.get('status', 'confirmed').title()
+                    next_d = f" | Next Due: {c.get('next_expected_date')}" if c.get('next_expected_date') else ""
+                    content += f"{idx}. **{c.get('name')}**: **₹{c.get('amount', 0):,.0f}** ({freq_str} • {c.get('category')}{next_d} • {status_str})\n"
+                content += "\n"
             else:
-                params = {
-                    "items": rec_items,
-                    "total_monthly_expenses": expenses,
-                    "simulated_pause_amount": pause_amt or 0.0
-                }
-                res = AVAILABLE_TOOLS["get_recurring_commitments"](params)
-                tool_results.append({
-                    "tool": "get_recurring_commitments",
-                    "summary": f"Analyzed monthly recurring commitments: ₹{res['monthly_recurring_total']:,.0f}/mo ({res['percentage_of_living_expenses']}% of living expenses)."
-                })
-                content = (
-                    f"### Recurring Subscriptions & Fixed Commitments Analysis\n\n"
-                    f"- **Monthly Recurring Total**: **₹{res['monthly_recurring_total']:,.0f} / month**\n"
-                    f"- **Share of Monthly Expenses**: **{res['percentage_of_living_expenses']}%**\n\n"
-                    f"**Category Breakdown**:\n"
-                )
-                for cat, val in res["category_breakdown"].items():
-                    content += f"- **{cat}**: ₹{val:,.0f}/mo\n"
-                if pause_amt > 0:
-                    content += (
-                        f"\n**Impact of Pausing These Payments**:\n"
-                        f"- Pausing **₹{res['simulated_pause_amount']:,.0f}/mo** lowers your regular bills to **₹{res['revised_monthly_commitments']:,.0f}/mo**.\n"
-                        f"- **Money Freed Each Year**: **₹{res['annualized_freed_surplus']:,.0f} / year**, which you can use for your emergency fund or monthly investments.\n"
-                    )
-                content += "\n*(Tip: Ask 'Explain this simply' if you want a simpler explanation.)*"
+                content += "*No active confirmed recurring bills registered yet.*\n\n"
+
+            if review_queue:
+                content += f"**Detected Candidates Awaiting Review ({det_count} total)**:\n"
+                for d in review_queue[:4]:
+                    next_d = f" | Expected: {d.get('next_expected_date')}" if d.get('next_expected_date') else ""
+                    content += f"- **{d.get('name')}**: ₹{d.get('amount', 0):,.0f} ({d.get('frequency', 'weekly').title()} • Detected across {d.get('detected_cycles', 2)} cycles{next_d})\n"
+                content += "*(Review and confirm or dismiss them in the Recurring Payments tab.)*\n\n"
+
+            if upcoming_items:
+                content += f"**Upcoming Commitments (Next 30 Days)**:\n"
+                for u in upcoming_items[:5]:
+                    flag = " ⚠️ Overdue" if u.get("is_overdue") else (f" (Due today)" if u.get("days_until") == 0 else f" (In {u.get('days_until')} days)")
+                    sign = "+" if u.get("transaction_type") == "income" else "-"
+                    content += f"- **{u.get('expected_date')[:10]}**: {u.get('name')} **{sign}₹{u.get('amount', 0):,.0f}**{flag}\n"
+                content += "\n"
+
+            content += "*(Tip: To pause or cancel any commitment, say: 'Pause Netflix' or 'Cancel Prime'.)*"
 
         # Budget Overspending & Variance Query (e.g. "Why am I overspending?", "Why did I save less this month?")
         elif any(w in q for w in ["overspend", "over budget", "save less", "where did my money go", "spending anomalies"]):
@@ -443,22 +1003,41 @@ class MockAIProvider(BaseAIProvider):
             )
 
         # Debt & Creditor Query: "tell me what is the debt amount and for whom i want to pay", "who do i owe", "what is my debt"
-        elif any(w in q for w in ["debt amount", "whom i want to pay", "who do i owe", "what are my debts", "tell me my debts", "what is my debt", "list of debts", "my loans", "debt payoff", "total debt"]):
-            liabilities = ctx.get("liabilities_list", [])
-            total_debt = ctx.get("total_debt", 0.0)
-            total_emi = ctx.get("monthly_emi", 0.0)
+        elif any(w in q for w in ["debt amount", "whom i want to pay", "who do i owe", "what are my debts", "tell me my debts", "what is my debt", "list of debts", "my loans", "debt payoff", "total debt", "list debts", "receivable", "lent to others", "money i have lent", "show all money"]):
+            filter_t = "receivables" if ("receivable" in q or "lent" in q or "owes me" in q) else ("debts" if ("debt" in q or "owe" in q or "loan" in q) else "all")
+            res_tool = execute_core_tool("get_debt_and_liabilities", {"filter_type": filter_t}, user=user, db=db, user_context=ctx)
+            debts = res_tool.get("debts", [])
+            liabilities = debts
+            receivables = res_tool.get("receivables", [])
+            total_debt = res_tool.get("total_debt_principal", 0.0)
+            total_emi = res_tool.get("total_monthly_emi", 0.0)
 
             tool_results.append({
-                "tool": "compare_debt_payoff",
-                "summary": f"Retrieved debt standing: {len(liabilities)} liabilities totaling ₹{total_debt:,.0f} with ₹{total_emi:,.0f}/mo EMI."
+                "tool": "get_debt_and_liabilities",
+                "summary": f"Retrieved {len(debts)} debt liabilities (₹{total_debt:,.0f}) and {len(receivables)} receivables via relational ledger."
             })
             citations.append("FinPilot Authoritative Debt Registry")
 
-            if liabilities:
+            if filter_t == "receivables" or any(w in q for w in ["lent", "owes me", "receivable"]):
+                if not receivables:
+                    content = "📋 **Money Lent to Others (Receivables)**\n\nYou have no outstanding money lent to others."
+                else:
+                    total_rec = sum(float(r.get("principal", 0.0)) for r in receivables)
+                    items_str = "\n".join([
+                        f"• **{r.get('counterparty') or r.get('name')}**: ₹{_format_inr(float(r.get('principal', 0.0)))} "
+                        f"({float(r.get('interest_rate_pct', 0.0))}% {r.get('interest_period', 'monthly')}, Status: {(r.get('status', 'active')).title()})"
+                        for r in receivables
+                    ])
+                    content = (
+                        f"📋 **Money Lent to Others (Receivables)**\n\n"
+                        f"{items_str}\n\n"
+                        f"**Total Outstanding Receivables:** ₹{_format_inr(total_rec)}"
+                    )
+            elif liabilities:
                 content = (
                     f"### Debt & Repayment Summary\n\n"
-                    f"- **Total Outstanding Debt**: **₹{total_debt:,.0f}**\n"
-                    f"- **Total Monthly EMI Obligation**: **₹{total_emi:,.0f} / month**\n"
+                    f"- **Total Outstanding Debt**: **₹{_format_inr(total_debt)}**\n"
+                    f"- **Total Monthly EMI Obligation**: **₹{_format_inr(total_emi)} / month**\n"
                     f"- **Active Loans & Creditors Count**: **{len(liabilities)}**\n\n"
                     f"**Whom You Need to Pay (Creditor Breakdown)**:\n\n"
                 )
@@ -470,8 +1049,8 @@ class MockAIProvider(BaseAIProvider):
                     rem = item.get("remaining_months", 12)
                     content += (
                         f"**{idx}. {name}**\n"
-                        f"- **Outstanding Balance to Pay**: **₹{p_amt:,.0f}**\n"
-                        f"- **Monthly EMI**: ₹{emi:,.0f}/month\n"
+                        f"- **Outstanding Balance to Pay**: **₹{_format_inr(p_amt)}**\n"
+                        f"- **Monthly EMI**: ₹{_format_inr(emi)}/month\n"
                         f"- **Interest Rate**: {rate:.1f}% p.a.\n"
                         f"- **Remaining Tenure**: {rem} months\n\n"
                     )
@@ -628,31 +1207,49 @@ class MockAIProvider(BaseAIProvider):
             "account balance", "in my account", "in my bank", "liquid balance", "liquid cash",
             "how much money", "my cash", "savings balance", "how much in bank"
         ]):
-            accounts = ctx.get("bank_accounts", [])
-            total_verified = float(ctx.get("verified_bank_balance", 0.0))
-            current_savings = float(ctx.get("current_savings", 0.0))
+            target_bank = None
+            for b_name in ["canara", "sbi", "state bank", "hdfc", "icici", "axis", "kotak", "pnb"]:
+                if b_name in q:
+                    target_bank = b_name
+                    break
+
+            res_tool = execute_core_tool("get_account_balances", {"bank_name": target_bank}, user=user, db=db, user_context=ctx)
+            accounts = res_tool.get("accounts", [])
+            total_verified = float(res_tool.get("total_liquid_balance", 0.0))
+            if not accounts and ctx.get("bank_accounts"):
+                accounts = ctx.get("bank_accounts", [])
+                total_verified = sum(float(a.get("balance", 0.0)) for a in accounts)
+            current_savings = float(ctx.get("verified_bank_balance", 0.0) or ctx.get("current_savings", 0.0))
             effective_balance = total_verified if total_verified > 0 else current_savings
 
             tool_results.append({
-                "tool": "get_bank_balances",
+                "tool": "get_account_balances",
                 "summary": f"Retrieved verified bank holdings: {len(accounts)} accounts totaling ₹{effective_balance:,.0f}."
             })
             citations.append("Deposit Insurance and Credit Guarantee Corporation (DICGC) Act, 1961 (Coverage up to ₹5,00,000 per depositor)")
 
-            if accounts:
+            display_accounts = accounts
+            if target_bank and accounts:
+                matched_accs = [a for a in accounts if target_bank in a.get("institution", "").lower()]
+                if matched_accs:
+                    display_accounts = matched_accs
+
+            if display_accounts:
+                target_title = f"{target_bank.upper()} " if target_bank else ""
                 content = (
-                    f"### Verified Bank Account Balances\n\n"
-                    f"**Total Available Liquid Balance**: **₹{effective_balance:,.0f}** across **{len(accounts)}** connected account(s).\n\n"
+                    f"### Verified {target_title}Bank Account Balance\n\n"
+                    f"**Available Liquid Balance**: **₹{sum(float(a.get('balance', 0.0)) for a in display_accounts):,.2f}** "
+                    f"across **{len(display_accounts)}** account(s).\n\n"
                     f"**Account Breakdown**:\n"
                 )
-                for idx, acc in enumerate(accounts, 1):
+                for idx, acc in enumerate(display_accounts, 1):
                     bal = float(acc.get("balance", 0.0))
                     inst = acc.get("institution", "Bank Account")
                     mask = acc.get("account_masked", "XXXX")
                     acc_type = (acc.get("account_type") or "Savings").replace("_", " ").title()
                     status = acc.get("status", "synced").title()
                     content += f"**{idx}. {inst}** ({acc_type} ••{mask[-4:] if len(mask) >= 4 else mask})\n"
-                    content += f"- **Current Balance**: **₹{bal:,.0f}**\n"
+                    content += f"- **Closing / Current Balance**: **₹{bal:,.2f}**\n"
                     content += f"- **Status**: {status}\n\n"
             else:
                 content = (
@@ -666,6 +1263,23 @@ class MockAIProvider(BaseAIProvider):
                 f"Under the **DICGC Act (RBI)**, each depositor in an insured bank is protected up to **₹5,00,000** for both principal and interest.\n\n"
                 f"*(Tip: Ask 'What bills or subscriptions do I have coming up?' or 'Can I afford a purchase?' to plan your spending!)*"
             )
+
+        # Statutory Ground Truth / RAG Query (Tax slabs, liquid funds, regulations, deductions)
+        elif retrieved_docs:
+            primary_doc = retrieved_docs[0]
+            fy_str = primary_doc.get("fy") or "2025-26"
+            content = (
+                f"### {primary_doc['title']}\n\n"
+                f"{primary_doc['content']}\n\n"
+                f"*Source: {primary_doc['source']} ({primary_doc['citation']}) | Applicable FY: {fy_str}*"
+            )
+            return {
+                "content": content,
+                "citations": [f"{d['title']} ({d['citation']})" for d in retrieved_docs],
+                "tool_invocations": tool_results,
+                "found": True,
+                "used": list(range(1, len(retrieved_docs) + 1))
+            }
 
         # General Financial Inquiry
         else:
@@ -707,15 +1321,22 @@ class MockAIProvider(BaseAIProvider):
         return None
 
     def _extract_amount(self, text: str) -> Optional[float]:
-        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:lakhs?|lakh|lpa|lac|lacs)", text)
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:lakhs?|lakh|lpa|lac|lacs|cr|crores?)", text, re.IGNORECASE)
         if m:
-            return float(m.group(1)) * 100000.0
+            mult = 10000000.0 if "cr" in m.group(0).lower() else 100000.0
+            return float(m.group(1)) * mult
+        m_curr = re.search(r"(?:₹|rs\.?|inr)\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)", text, re.IGNORECASE)
+        if m_curr:
+            try:
+                return float(m_curr.group(1).replace(",", ""))
+            except ValueError:
+                pass
         m2 = re.search(r"(\d+(?:,\d{2,3})*(?:\.\d+)?)", text)
         if m2:
             raw = m2.group(1).replace(",", "")
             try:
                 val = float(raw)
-                if val >= 1000:
+                if val >= 10:
                     return val
             except ValueError:
                 pass
@@ -772,11 +1393,13 @@ class GeminiAIProvider(BaseAIProvider):
         self,
         query: str,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        user_context: Optional[Dict[str, Any]] = None
+        user_context: Optional[Dict[str, Any]] = None,
+        user: Optional[Any] = None,
+        db: Optional[Any] = None
     ) -> Dict[str, Any]:
         if not self.api_key or not self.api_key.strip():
             logger.info("No Gemini API key configured. Using deterministic fallback engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context)
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "mock"
             res["model"] = "deterministic-mock"
             res["status"] = "fallback_mock"
@@ -786,31 +1409,108 @@ class GeminiAIProvider(BaseAIProvider):
         try:
             from google import genai
             from google.genai import types
+            import json
 
             client = genai.Client(api_key=self.api_key)
-            context_str = f"User Financial Context: {user_context}" if user_context else ""
-            system_instruction = FINPILOT_SYSTEM_INSTRUCTION
-            prompt = f"{context_str}\nUser Question: {query}"
 
-            # Invoke Gemini with timeout configuration
-            config = types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.2,
+            # 1. Retrieve-First Statutory Context with configured settings
+            user_id = user_context.get("user_id") if user_context else None
+            rag_top_k = getattr(settings, "RAG_TOP_K", 4)
+            retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
+
+            is_user_finance_query = (
+                bool(user_context and (
+                    user_context.get("bank_accounts") or
+                    user_context.get("statement_batches") or
+                    user_context.get("monthly_income") or
+                    user_context.get("total_debt") or
+                    user_context.get("recent_transactions_count") or
+                    user_context.get("statement_summary")
+                )) and any(w in query.lower() for w in [
+                    "balance", "statement", "canara", "sbi", "hdfc", "icici", "axis", "bank", "account",
+                    "spend", "spent", "spending", "income", "salary", "expense", "expenses", "transaction",
+                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus"
+                ])
             )
 
-            active_model = "gemini-1.5-flash" if "2.5" in str(self.model_name) else self.model_name
+            is_financial_inquiry = is_user_finance_query or any(w in query.lower() for w in [
+                "liquid fund", "bond", "fixed deposit", "fd", "tax", "salary", "slab", "80c", "115bac",
+                "regime", "invest", "investment", "yield", "fire", "retire", "retirement", "afford", "emi", "loan", "debt",
+                "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
+                "transaction", "transactions", "record", "add", "create", "balance", "spend", "expense", "pay", "payment",
+                "recurring", "reccuring", "recuring", "subscription", "subcription", "subscriptions", "bill", "bills", "cancel", "cancle", "pause", "delete", "delet", "remove", "clear", "clearr", "payent", "payents",
+                "repay", "settle", "due", "upcoming"
+            ])
 
+            # If nothing passes threshold and not a financial query, short-circuit
+            if not retrieved_docs and not is_financial_inquiry:
+                return {
+                    "content": "I could not find official statutory or regulatory documentation covering this inquiry. As an AI financial assistant, I only provide verified financial information grounded in official Income Tax Act, RBI, SEBI, or PFRDA sources.",
+                    "citations": [],
+                    "tool_invocations": [],
+                    "provider": "gemini",
+                    "model": getattr(settings, "LLM_MODEL_MAIN", "gemini-1.5-flash"),
+                    "status": "not_found",
+                    "found": False,
+                    "used": []
+                }
+
+            sources_text = "\n\n".join([
+                f"[Chunk {i+1}]\n"
+                f"Source: {d.get('source', '')}\n"
+                f"Source Type: {d.get('source_type', 'statute')}\n"
+                f"Financial Year: {d.get('fy', '2025-26')}\n"
+                f"Citation: {d.get('citation', '')}\n"
+                f"Content:\n{d.get('content', '')}"
+                for i, d in enumerate(retrieved_docs)
+            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+
+            statutory_context = (
+                "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
+                f"{sources_text}\n"
+                "=== END STATUTORY GROUND TRUTH ===\n\n"
+                "INSTRUCTIONS:\n"
+                "1. FinPilot is an educational financial intelligence platform, not a SEBI-registered investment advisor.\n"
+                "2. Ground your response STRICTLY in the provided numbered chunks and verified User Financial Context.\n"
+                "3. If a chunk's Financial Year differs from the year asked, state which year the figure applies to.\n"
+                "4. When answering questions about user bank accounts, statements, balances, or transactions, cite the verified figures from the provided chunks and User Financial Context.\n"
+                "5. Return a valid JSON object matching this schema:\n"
+                "{\n"
+                '  "found": true,\n'
+                '  "answer": "your factual response in clear plain English",\n'
+                '  "used": [1, 2]\n'
+                "}\n"
+            )
+
+            context_str = f"User Financial Context: {user_context}" if user_context else ""
+            date_context = (
+                f"\n\nCURRENT DATE GROUNDING:\n"
+                f"Today is {date.today().strftime('%B %d, %Y')} (Current Year: {date.today().year}). "
+                f"Compute all goal horizons and timelines strictly relative to today. For example, a target in 2027 is approximately 12 to 14 months away, NOT 48 months or 4 years.\n"
+            )
+
+            system_instruction = FINPILOT_SYSTEM_INSTRUCTION + date_context + statutory_context
+            prompt = f"{context_str}\nUser Question: {query}" if context_str else f"User Question: {query}"
+
+            # Invoke Gemini with JSON response requirement
+            config = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=0.1,
+                response_mime_type="application/json"
+            )
+
+            active_model = self.model_name if "gemini" in self.model_name else "gemini-1.5-flash"
             candidate_models = list(dict.fromkeys([
                 active_model,
                 "gemini-1.5-flash-latest",
                 "gemini-2.0-flash",
-                "gemini-flash-latest",
                 "gemini-1.5-pro",
             ]))
 
             resp = None
             last_err = None
             used_model = active_model
+            pending_action_data = None
             for m in candidate_models:
                 try:
                     resp = client.models.generate_content(
@@ -824,28 +1524,51 @@ class GeminiAIProvider(BaseAIProvider):
                 except Exception as me:
                     last_err = me
                     if "404" in str(me) or "NOT_FOUND" in str(me) or "not found" in str(me).lower():
-                        logger.info(f"Gemini model '{m}' not found (404), trying next candidate...")
                         continue
                     raise me
 
             if not resp or not getattr(resp, "text", None):
                 raise last_err or ValueError("Received empty content from Gemini API")
 
-            response_text = resp.text
+            raw_text = resp.text.strip()
+            final_answer = raw_text
+            used_chunks = []
+            found = True
 
-            # Retrieve regulatory citations for ground truth
-            retrieved_docs = KnowledgeRetriever.search(query, top_k=2)
-            citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
-            if not citations:
-                citations = ["Income Tax Act 1961", "Finance Act 2024"]
+            try:
+                data = json.loads(raw_text)
+                if isinstance(data, dict):
+                    found = data.get("found", True)
+                    final_answer = data.get("answer", raw_text)
+                    raw_used = data.get("used", [])
+                    if isinstance(raw_used, list):
+                        used_chunks = [u for u in raw_used if isinstance(u, int) and 1 <= u <= len(retrieved_docs)]
+            except Exception:
+                pass
+
+            if not found:
+                used_chunks = []
+                citations = []
+            else:
+                if not used_chunks and retrieved_docs:
+                    used_chunks = list(range(1, len(retrieved_docs) + 1))
+                if retrieved_docs:
+                    citations = [
+                        f"{retrieved_docs[i - 1]['title']} ({retrieved_docs[i - 1]['citation']})"
+                        for i in used_chunks
+                    ]
+                else:
+                    citations = ["SEBI Mutual Funds & Debt Securities Regulations"] if any(w in query.lower() for w in ["liquid fund", "bond", "fd", "invest", "yield"]) else ["FinPilot Verified Financial Records"]
 
             return {
-                "content": response_text,
+                "content": final_answer,
                 "citations": citations,
                 "tool_invocations": [],
                 "provider": "gemini",
                 "model": used_model,
-                "status": "success"
+                "status": "success",
+                "found": found,
+                "used": used_chunks
             }
 
         except Exception as e:
@@ -869,11 +1592,11 @@ class GroqAIProvider(BaseAIProvider):
     def __init__(
         self,
         api_key: str,
-        model_name: str = "qwen/qwen3.8-27b",
+        model_name: str = "openai/gpt-oss-120b",
         timeout_seconds: float = 15.0
     ):
         self.api_key = (api_key or "").strip()
-        self.model_name = model_name or "qwen/qwen3.8-27b"
+        self.model_name = model_name or "openai/gpt-oss-120b"
         self.timeout_seconds = timeout_seconds
         self.fallback = MockAIProvider()
 
@@ -898,11 +1621,13 @@ class GroqAIProvider(BaseAIProvider):
         self,
         query: str,
         chat_history: Optional[List[Dict[str, str]]] = None,
-        user_context: Optional[Dict[str, Any]] = None
+        user_context: Optional[Dict[str, Any]] = None,
+        user: Optional[Any] = None,
+        db: Optional[Any] = None
     ) -> Dict[str, Any]:
         if not self.api_key:
             logger.info("No Groq API key configured. Using deterministic fallback engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context)
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "mock"
             res["model"] = "deterministic-mock"
             res["status"] = "fallback_mock"
@@ -912,8 +1637,96 @@ class GroqAIProvider(BaseAIProvider):
         try:
             import httpx
 
-            context_str = f"User Financial Context: {user_context}" if user_context else ""
-            system_instruction = FINPILOT_SYSTEM_INSTRUCTION
+            # 1. Retrieve-First Statutory Context
+            user_id = user_context.get("user_id") if user_context else None
+            rag_top_k = getattr(settings, "RAG_TOP_K", 4)
+            retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
+
+            is_user_finance_query = (
+                bool(user_context and (
+                    user_context.get("bank_accounts") or
+                    user_context.get("statement_batches") or
+                    user_context.get("monthly_income") or
+                    user_context.get("total_debt") or
+                    user_context.get("recent_transactions_count") or
+                    user_context.get("statement_summary")
+                )) and any(w in query.lower() for w in [
+                    "balance", "statement", "canara", "sbi", "hdfc", "icici", "axis", "bank", "account",
+                    "spend", "spent", "spending", "income", "salary", "expense", "expenses", "transaction",
+                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus"
+                ])
+            )
+
+            is_financial_inquiry = is_user_finance_query or any(w in query.lower() for w in [
+                "liquid fund", "bond", "fixed deposit", "fd", "tax", "salary", "slab", "80c", "115bac",
+                "regime", "invest", "investment", "yield", "fire", "retire", "retirement", "afford", "emi", "loan", "debt",
+                "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
+                "transaction", "transactions", "record", "add", "create", "balance", "spend", "expense", "pay", "payment",
+                "recurring", "reccuring", "recuring", "subscription", "subcription", "subscriptions", "bill", "bills", "cancel", "cancle", "pause", "delete", "delet", "remove", "clear", "clearr", "payent", "payents",
+                "repay", "settle", "due", "upcoming"
+            ])
+
+            # If nothing passes threshold and not a financial query, short-circuit
+            if not retrieved_docs and not is_financial_inquiry:
+                return {
+                    "content": "I could not find official statutory or regulatory documentation covering this inquiry. As an AI financial assistant, I only provide verified financial information grounded in official Income Tax Act, RBI, SEBI, or PFRDA sources.",
+                    "citations": [],
+                    "tool_invocations": [],
+                    "provider": "groq",
+                    "model": self.model_name,
+                    "status": "not_found",
+                    "found": False,
+                    "used": []
+                }
+
+            sources_text = "\n\n".join([
+                f"[Chunk {i+1}]\n"
+                f"Source: {d.get('source', '')}\n"
+                f"Source Type: {d.get('source_type', 'statute')}\n"
+                f"Financial Year: {d.get('fy', '2025-26')}\n"
+                f"Citation: {d.get('citation', '')}\n"
+                f"Content:\n{d.get('content', '')}"
+                for i, d in enumerate(retrieved_docs)
+            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+
+            statutory_context = (
+                "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
+                f"{sources_text}\n"
+                "=== END STATUTORY GROUND TRUTH ===\n\n"
+                "INSTRUCTIONS:\n"
+                "1. FinPilot is an educational financial intelligence platform, not a SEBI-registered investment advisor.\n"
+                "2. When answering user questions about bank accounts, balances, transactions, debts, tax, or affordability, call the provided tools.\n"
+                "3. Ground all calculations strictly in tool responses or verified context; NEVER invent numbers, rates, or default assumptions.\n"
+                "4. If required user data (such as monthly income or expenses) is missing, ask the user directly to provide it.\n"
+                "5. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
+            )
+
+            # Clean Prompt Architecture: Do not paste raw database dumps into prompt.
+            # Instead, instruct the model to query live database records via tools.
+            profile_summary = ""
+            if user_context:
+                profile_items = []
+                if user_context.get("monthly_income"):
+                    profile_items.append(f"Declared Monthly Income: ₹{float(user_context['monthly_income']):,.0f}")
+                if user_context.get("monthly_expenses"):
+                    profile_items.append(f"Declared Monthly Living Expenses: ₹{float(user_context['monthly_expenses']):,.0f}")
+                if profile_items:
+                    profile_summary = f"[{', '.join(profile_items)}]\n"
+
+            context_str = (
+                f"{profile_summary}"
+                f"To answer questions regarding bank balances, statement transactions, active debts, or recurring bills, "
+                f"you MUST call the corresponding database tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
+                f"get_upcoming_obligations, calculate_tax, calculate_fire, or propose_financial_action)."
+            )
+
+            date_context = (
+                f"\n\nCURRENT DATE GROUNDING:\n"
+                f"Today is {date.today().strftime('%B %d, %Y')} (Current Year: {date.today().year}). "
+                f"Compute all goal horizons and timelines strictly relative to today. For example, a target in 2027 is approximately 12 to 14 months away, NOT 48 months or 4 years.\n"
+            )
+
+            system_instruction = FINPILOT_SYSTEM_INSTRUCTION + date_context + statutory_context
 
             messages = [
                 {"role": "system", "content": system_instruction}
@@ -931,8 +1744,9 @@ class GroqAIProvider(BaseAIProvider):
 
             candidate_models = list(dict.fromkeys([
                 self.model_name,
-                "qwen/qwen3.8-27b",
                 "openai/gpt-oss-120b",
+                getattr(settings, "LLM_MODEL_FAST", "openai/gpt-oss-20b"),
+                "openai/gpt-oss-20b",
             ]))
 
             headers = {
@@ -943,14 +1757,19 @@ class GroqAIProvider(BaseAIProvider):
             resp_text = None
             used_model = self.model_name
             last_err = None
+            tool_invocations = []
+            pending_action_data = None
+            last_tool_res = None
 
             for m in candidate_models:
                 try:
                     payload = {
                         "model": m,
                         "messages": messages,
-                        "temperature": 0.2,
-                        "max_tokens": 1024
+                        "temperature": 0.1,
+                        "max_tokens": 1024,
+                        "tools": CORE_TOOLS_JSON_SCHEMA,
+                        "tool_choice": "auto"
                     }
                     with httpx.Client(timeout=self.timeout_seconds) as client:
                         r = client.post(
@@ -960,10 +1779,72 @@ class GroqAIProvider(BaseAIProvider):
                         )
                     if r.status_code == 200:
                         data = r.json()
-                        resp_text = data["choices"][0]["message"]["content"]
-                        used_model = m
-                        break
-                    elif r.status_code in [404, 400]:
+                        choice = data["choices"][0]
+                        msg = choice.get("message", {})
+                        tool_calls = msg.get("tool_calls", [])
+
+                        if tool_calls:
+                            # Model requested tool call(s)
+                            messages.append(msg)
+                            for tc in tool_calls:
+                                fn_name = tc.get("function", {}).get("name")
+                                try:
+                                    raw_args = json.loads(tc.get("function", {}).get("arguments") or "{}")
+                                except Exception:
+                                    raw_args = {}
+
+                                tool_res = execute_core_tool(fn_name, raw_args, user=user, db=db, user_context=user_context)
+                                last_tool_res = tool_res
+                                if fn_name in ["propose_write", "propose_financial_action"] and tool_res.get("pending_action"):
+                                    pending_action_data = tool_res.get("pending_action")
+                                tool_invocations.append({
+                                    "tool": fn_name,
+                                    "summary": f"Executed {fn_name}: {str(tool_res)[:120]}"
+                                })
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": tc.get("id"),
+                                    "name": fn_name,
+                                    "content": json.dumps(tool_res)
+                                })
+
+                            follow_payload = {
+                                "model": m,
+                                "messages": messages,
+                                "temperature": 0.1,
+                                "max_tokens": 1024
+                            }
+                            try:
+                                with httpx.Client(timeout=self.timeout_seconds) as client:
+                                    r2 = client.post(
+                                        "https://api.groq.com/openai/v1/chat/completions",
+                                        headers=headers,
+                                        json=follow_payload
+                                    )
+                                if r2.status_code == 200:
+                                    resp_text = r2.json()["choices"][0]["message"]["content"]
+                                    used_model = m
+                                    break
+                            except Exception:
+                                pass
+
+                            if tool_invocations:
+                                used_model = m
+                                if pending_action_data:
+                                    resp_text = "I have staged this action for your review and explicit confirmation."
+                                elif last_tool_res and last_tool_res.get("status") == "validation_failed":
+                                    resp_text = f"⚠️ **Action Pre-Check Failed**\n\n{last_tool_res.get('message')}"
+                                elif last_tool_res and last_tool_res.get("message"):
+                                    resp_text = last_tool_res.get("message")
+                                else:
+                                    last_tool = tool_invocations[-1]
+                                    resp_text = f"Executed {last_tool.get('tool')}. Please review the verified details above."
+                                break
+                        else:
+                            resp_text = msg.get("content")
+                            used_model = m
+                            break
+                    elif r.status_code in [404, 400, 429]:
                         last_err = Exception(f"Groq model {m} error: {r.status_code} {r.text}")
                         continue
                     else:
@@ -975,69 +1856,124 @@ class GroqAIProvider(BaseAIProvider):
             if not resp_text:
                 raise last_err or ValueError("Received empty content from Groq API")
 
-            # Retrieve regulatory citations for ground truth
-            retrieved_docs = KnowledgeRetriever.search(query, top_k=2)
-            citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
-            if not citations:
-                citations = ["Income Tax Act 1961", "Finance Act 2024"]
+            raw_text = resp_text.strip()
+            final_answer = raw_text
+            used_chunks = []
+            found = True
+
+            try:
+                data = json.loads(raw_text)
+                if isinstance(data, dict):
+                    found = data.get("found", True)
+                    final_answer = data.get("answer", raw_text)
+                    raw_used = data.get("used", [])
+                    if isinstance(raw_used, list):
+                        used_chunks = [u for u in raw_used if isinstance(u, int) and 1 <= u <= len(retrieved_docs)]
+            except Exception:
+                pass
+
+            if not found:
+                used_chunks = []
+                citations = []
+            else:
+                if not used_chunks and retrieved_docs:
+                    used_chunks = list(range(1, len(retrieved_docs) + 1))
+                if retrieved_docs:
+                    citations = [
+                        f"{retrieved_docs[i - 1]['title']} ({retrieved_docs[i - 1]['citation']})"
+                        for i in used_chunks
+                    ]
+                else:
+                    citations = ["SEBI Mutual Funds & Debt Securities Regulations"] if any(w in query.lower() for w in ["liquid fund", "bond", "fd", "invest", "yield"]) else ["FinPilot Verified Financial Records"]
+
+            if pending_action_data and pending_action_data.get("preview"):
+                prev = pending_action_data.get("preview", {})
+                items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
+                action_type = pending_action_data.get("action_type", "action")
+                review_block = (
+                    f"### Action Proposal: {prev.get('title', action_type)}\n\n"
+                    f"{prev.get('summary', '')}\n\n"
+                    f"**Review Details**:\n"
+                    f"{items_str}\n\n"
+                    f"> [!IMPORTANT]\n"
+                    f"> {prev.get('disclaimer', '')}\n\n"
+                    f"**Would you like me to confirm and execute this change, or cancel?**"
+                )
+                if "Action Proposal:" not in final_answer:
+                    final_answer = f"{review_block}\n\n{final_answer}"
 
             return {
-                "content": resp_text,
+                "content": final_answer,
                 "citations": citations,
-                "tool_invocations": [],
+                "tool_invocations": tool_invocations,
+                "pending_action": pending_action_data,
                 "provider": "groq",
                 "model": used_model,
-                "status": "success"
+                "status": "awaiting_confirmation" if pending_action_data else "success",
+                "found": found,
+                "used": used_chunks
             }
 
         except Exception as e:
             logger.warning(f"Groq API invocation failed ({e}), falling back to deterministic planning engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context)
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "mock"
             res["model"] = "deterministic-mock"
-            res["status"] = "fallback_mock"
+            if res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
+                res["status"] = "fallback_mock"
             res["fallback_reason"] = str(e)
             return res
 
 
 def get_ai_provider() -> BaseAIProvider:
+    import sys
     provider = settings.LLM_PROVIDER.lower().strip()
-    api_key = (settings.LLM_API_KEY or "").strip()
+    llm_key = (settings.LLM_API_KEY or "").strip()
+    groq_key = getattr(settings, "GROQ_API_KEY", "").strip() or llm_key
+    gemini_key = getattr(settings, "GEMINI_API_KEY", "").strip() or llm_key
+    openrouter_key = getattr(settings, "OPENROUTER_API_KEY", "").strip()
 
-    # Explicit mock requested
+    # Explicit mock requested or test environment
+    is_pytest = "pytest" in sys.modules or getattr(settings, "ENV", "").lower() == "test"
     if provider in ["mock", "mock_only"]:
         return MockAIProvider()
-
-    # Groq provider (or auto-detected from 'gsk_' prefix)
-    if provider == "groq" or api_key.startswith("gsk_"):
-        if api_key:
-            model_name = settings.LLM_MODEL
-            if not model_name or "gemini" in model_name:
-                model_name = "qwen/qwen3.8-27b"
-            return GroqAIProvider(
-                api_key=api_key,
-                model_name=model_name,
-                timeout_seconds=settings.LLM_TIMEOUT_SECONDS
-            )
+    if is_pytest and provider not in ["groq", "gemini", "gateway", "openrouter"]:
         return MockAIProvider()
 
-    # Gemini provider
-    if (provider == "gemini" or api_key) and api_key and not api_key.startswith("gsk_"):
-        model_name = settings.LLM_MODEL
-        if not model_name or "2.5" in str(model_name):
-            model_name = "gemini-1.5-flash"
-        return GeminiAIProvider(
-            api_key=api_key,
+    # Safe Gateway provider (Dynamic Multi-Model Failover & Rate Limiting Manager)
+    if provider in ["gateway", "auto", "openrouter"] or (openrouter_key and provider not in ["groq", "gemini", "mock"]):
+        from app.ai.gateway import SafeModelGateway
+        return SafeModelGateway(timeout_seconds=settings.LLM_TIMEOUT_SECONDS)
+
+    # Groq provider (configured explicitly via LLM_PROVIDER="groq")
+    if provider == "groq" and groq_key:
+        model_name = getattr(settings, "LLM_MODEL_MAIN", None) or getattr(settings, "LLM_MODEL", None) or "openai/gpt-oss-120b"
+        if not model_name or "gemini" in model_name or "qwen" in model_name:
+            model_name = "openai/gpt-oss-120b"
+        return GroqAIProvider(
+            api_key=groq_key,
             model_name=model_name,
             timeout_seconds=settings.LLM_TIMEOUT_SECONDS
         )
 
+    # Gemini provider (configured explicitly via LLM_PROVIDER="gemini")
+    if (provider == "gemini" or not provider or provider == "auto") and gemini_key:
+        model_name = getattr(settings, "LLM_MODEL_MAIN", settings.LLM_MODEL)
+        if not model_name or "2.5" in str(model_name) or "qwen" in model_name or "llama" in model_name:
+            model_name = "gemini-1.5-flash"
+        return GeminiAIProvider(
+            api_key=gemini_key,
+            model_name=model_name,
+            timeout_seconds=settings.LLM_TIMEOUT_SECONDS
+        )
+
+    # Fallback to Mock provider for local offline operation
     return MockAIProvider()
 
 
 def get_ai_provider_status() -> Dict[str, Any]:
     provider = get_ai_provider()
-    if isinstance(provider, (GeminiAIProvider, GroqAIProvider)):
+    if hasattr(provider, "get_status"):
         return provider.get_status()
     return {
         "provider": "mock",

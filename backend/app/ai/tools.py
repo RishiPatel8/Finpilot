@@ -22,10 +22,12 @@ class FinancialToolsRegistry:
     def calculate_tax(cls, params: Dict[str, Any]) -> Dict[str, Any]:
         """Calculates and compares Old vs New Regime tax liabilities."""
         gross = Decimal(str(params.get("gross_annual_salary", 0)))
-        ay = str(params.get("assessment_year", "2025-26"))
+        fy = params.get("financial_year")
+        ay = params.get("assessment_year") or params.get("tax_year")
         taxpayer_type = str(params.get("taxpayer_type", "salaried"))
         
         inp = TaxCalculationInput(
+            financial_year=fy,
             assessment_year=ay,
             taxpayer_type=taxpayer_type,
             gross_annual_salary=gross,
@@ -37,6 +39,8 @@ class FinancialToolsRegistry:
         )
         res = IndianTaxEngine.compare_regimes(inp)
         return {
+            "financial_year": res.financial_year,
+            "assessment_year": res.assessment_year,
             "recommended_regime": res.recommended_regime,
             "tax_savings": float(res.tax_savings),
             "new_regime_tax": float(res.new_regime.total_tax_liability),

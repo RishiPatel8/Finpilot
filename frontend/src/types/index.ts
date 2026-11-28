@@ -95,6 +95,23 @@ export interface StatementPreviewResponse {
   preview: StatementPreviewRow[];
 }
 
+export interface StatementBatch {
+  id: string;
+  filename: string;
+  file_format: string;
+  total_rows: number;
+  imported_rows: number;
+  duplicate_rows: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  total_credits: number;
+  total_debits: number;
+  account_number_masked?: string | null;
+  bank_name?: string | null;
+  closing_balance?: number | null;
+  created_at: string;
+}
+
 export interface Transaction {
   id: string;
   date: string;
@@ -108,6 +125,7 @@ export interface Transaction {
 
 export interface TaxRegimeBreakdown {
   regime: 'new' | 'old';
+  financial_year?: string;
   assessment_year: string;
   gross_income?: number;
   gross_total_income?: string | number;
@@ -136,6 +154,7 @@ export interface TaxRegimeBreakdown {
 }
 
 export interface TaxComparisonResult {
+  financial_year?: string;
   assessment_year: string;
   taxpayer_type?: string;
   recommended_regime: 'new' | 'old' | string;

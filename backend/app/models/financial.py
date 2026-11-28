@@ -46,6 +46,9 @@ class Transaction(Base):
     batch_id = Column(String(36), nullable=True, index=True)
     account_mask = Column(String(30), nullable=True)
     raw_type = Column(String(30), nullable=True)  # debit, credit, refund, transfer, fee, etc.
+    counterparty_raw = Column(String(255), nullable=True)
+    counterparty_norm = Column(String(255), nullable=True, index=True)
+    stmt_seq = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
     user = relationship("User", back_populates="transactions")
@@ -115,6 +118,7 @@ class TaxRecord(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_year = Column(String(20), nullable=True, index=True)  # FY 2024-25, FY 2025-26, etc.
     assessment_year = Column(String(20), nullable=False, index=True)  # AY 2025-26, AY 2024-25
     gross_income = Column(Numeric(14, 2), nullable=False)
     total_deductions = Column(Numeric(14, 2), default=0.00, nullable=False)

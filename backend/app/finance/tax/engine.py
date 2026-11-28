@@ -6,6 +6,14 @@ from app.schemas.tax import (
     TaxComparisonResponse,
     SlabCalculation
 )
+from app.finance.tax.tax_rules import (
+    get_rules,
+    resolve_financial_year,
+    OLD_REGIME_GENERAL_SLABS,
+    OLD_REGIME_SENIOR_SLABS,
+    OLD_REGIME_SUPER_SENIOR_SLABS,
+    TaxYearRules,
+)
 
 
 def round_to_nearest_ten(val: Decimal) -> Decimal:
@@ -15,9 +23,10 @@ def round_to_nearest_ten(val: Decimal) -> Decimal:
 
 class IndianTaxEngine:
     """
-    Deterministic Indian Income Tax Engine for Assessment Years 2025-26 and 2024-25.
+    Deterministic Indian Income Tax Engine for Financial Years 2023-24, 2024-25, 2025-26, and 2026-27.
+    Reads all statutory constants, slabs, and deductions from tax_rules.py as the single source of truth.
     Implements:
-    - Section 115BAC (New Tax Regime as amended by Finance Act 2024)
+    - Section 115BAC (New Tax Regime as amended by Finance Act 2024 and onwards)
     - Old Tax Regime with Sections 16, 24(b), 80C, 80D, 80CCD, 87A
     - Section 288B rounding
     - Surcharge & 4% Health and Education Cess
@@ -25,7 +34,12 @@ class IndianTaxEngine:
 
     @classmethod
     def calculate_new_regime(cls, inp: TaxCalculationInput) -> RegimeTaxBreakdown:
-        ay = inp.assessment_year.strip()
+        fy = resolve_financial_year(
+            financial_year=inp.financial_year,
+            assessment_year=inp.assessment_year
+        )
+        rules = get_rules(fy)
+        ay = rules.assessment_year
         is_salaried = inp.taxpayer_type.lower() == "salaried"
         
         # Gross Total Income computation
@@ -37,14 +51,9 @@ class IndianTaxEngine:
             gross_income += presumptive_income
 
         # Standard deduction under 115BAC
-        # Finance Act 2024 increased standard deduction to 75,000 for AY 2025-26; was 50,000 for AY 2024-25
         std_deduction = Decimal("0.00")
         if is_salaried:
-            if "2025-26" in ay:
-                std_deduction = Decimal("75000.00")
-            else:
-                std_deduction = Decimal("50000.00")
-            std_deduction = min(std_deduction, inp.gross_annual_salary)
+            std_deduction = min(rules.new_regime_std_deduction, inp.gross_annual_salary)
 
         # Section 80CCD(2) employer NPS is allowed under New Regime
         employer_nps = min(inp.section_80ccd_2, inp.gross_annual_salary * Decimal("0.14"))
@@ -59,39 +68,11 @@ class IndianTaxEngine:
         taxable_income = max(Decimal("0.00"), gross_income - total_deductions)
         taxable_income = round_to_nearest_ten(taxable_income)
 
-        # Slabs calculation
+        # Slabs calculation from rules
         slab_details: List[SlabCalculation] = []
         tax_on_income = Decimal("0.00")
 
-        if "2025-26" in ay:
-            # Slabs for AY 2025-26 (Budget 2024)
-            # 0 - 3L: 0%
-            # 3L - 7L: 5%
-            # 7L - 10L: 10%
-            # 10L - 12L: 15%
-            # 12L - 15L: 20%
-            # > 15L: 30%
-            slabs = [
-                ("Up to ₹3,00,000", Decimal("0"), Decimal("300000"), Decimal("0.0")),
-                ("₹3,00,001 to ₹7,00,000", Decimal("300000"), Decimal("700000"), Decimal("5.0")),
-                ("₹7,00,001 to ₹10,00,000", Decimal("700000"), Decimal("1000000"), Decimal("10.0")),
-                ("₹10,00,001 to ₹12,00,000", Decimal("1000000"), Decimal("1200000"), Decimal("15.0")),
-                ("₹12,00,001 to ₹15,00,000", Decimal("1200000"), Decimal("1500000"), Decimal("20.0")),
-                ("Above ₹15,00,000", Decimal("1500000"), Decimal("9999999999"), Decimal("30.0")),
-            ]
-        else:
-            # Slabs for AY 2024-25
-            # 0 - 3L: 0%, 3L - 6L: 5%, 6L - 9L: 10%, 9L - 12L: 15%, 12L - 15L: 20%, > 15L: 30%
-            slabs = [
-                ("Up to ₹3,00,000", Decimal("0"), Decimal("300000"), Decimal("0.0")),
-                ("₹3,00,001 to ₹6,00,000", Decimal("300000"), Decimal("600000"), Decimal("5.0")),
-                ("₹6,00,001 to ₹9,00,000", Decimal("600000"), Decimal("900000"), Decimal("10.0")),
-                ("₹9,00,001 to ₹12,00,000", Decimal("900000"), Decimal("1200000"), Decimal("15.0")),
-                ("₹12,00,001 to ₹15,00,000", Decimal("1200000"), Decimal("1500000"), Decimal("20.0")),
-                ("Above ₹15,00,000", Decimal("1500000"), Decimal("9999999999"), Decimal("30.0")),
-            ]
-
-        for desc, lower, upper, rate in slabs:
+        for desc, lower, upper, rate in rules.new_regime_slabs:
             if taxable_income > lower:
                 taxable_in_slab = min(taxable_income, upper) - lower
                 slab_tax = (taxable_in_slab * rate) / Decimal("100.0")
@@ -107,12 +88,12 @@ class IndianTaxEngine:
         rebate_87a = Decimal("0.00")
         marginal_relief = Decimal("0.00")
 
-        if taxable_income <= Decimal("700000.00"):
-            rebate_87a = tax_on_income
-        else:
+        if taxable_income <= rules.rebate_87a_limit:
+            rebate_87a = min(tax_on_income, rules.rebate_87a_max)
+        elif rules.has_marginal_relief:
             # Marginal relief under Section 87A:
-            # Tax payable cannot exceed (Taxable Income - 7,00,000)
-            excess_income = taxable_income - Decimal("700000.00")
+            # Tax payable cannot exceed (Taxable Income - rules.marginal_relief_threshold)
+            excess_income = taxable_income - rules.marginal_relief_threshold
             if tax_on_income > excess_income:
                 marginal_relief = tax_on_income - excess_income
 
@@ -124,20 +105,14 @@ class IndianTaxEngine:
         # 4% Health and Education Cess
         cess = Decimal("0.00")
         if (tax_after_rebate + surcharge) > Decimal("0"):
-            cess = (tax_after_rebate + surcharge) * Decimal("0.04")
+            cess = (tax_after_rebate + surcharge) * rules.cess_rate
 
         total_tax = round_to_nearest_ten(tax_after_rebate + surcharge + cess)
         effective_rate = float((total_tax / gross_income * 100)) if gross_income > 0 else 0.0
 
-        citations = [
-            "Income Tax Act 1961 Section 115BAC(1A) - Concessional New Tax Regime",
-            "Section 87A - Rebate up to ₹25,000 for income up to ₹7,00,000 with marginal relief",
-            "Finance Act 2024 - Enhanced standard deduction of ₹75,000 for salaried employees",
-            "Section 288B - Rounding off of tax liability to the nearest ₹10"
-        ]
-
         return RegimeTaxBreakdown(
             regime="new",
+            financial_year=rules.financial_year,
             assessment_year=ay,
             gross_total_income=gross_income,
             standard_deduction=std_deduction,
@@ -153,12 +128,17 @@ class IndianTaxEngine:
             health_and_education_cess=cess,
             total_tax_liability=total_tax,
             effective_tax_rate_pct=round(effective_rate, 2),
-            official_citations=citations
+            official_citations=rules.citations
         )
 
     @classmethod
     def calculate_old_regime(cls, inp: TaxCalculationInput) -> RegimeTaxBreakdown:
-        ay = inp.assessment_year.strip()
+        fy = resolve_financial_year(
+            financial_year=inp.financial_year,
+            assessment_year=inp.assessment_year
+        )
+        rules = get_rules(fy)
+        ay = rules.assessment_year
         is_salaried = inp.taxpayer_type.lower() == "salaried"
         is_senior = inp.taxpayer_type.lower() == "senior_citizen"
 
@@ -170,10 +150,10 @@ class IndianTaxEngine:
         # Deductions allowed under Old Regime
         allowed_deductions: Dict[str, Decimal] = {}
 
-        # Standard deduction (50,000)
+        # Standard deduction (from statutory rules)
         std_deduction = Decimal("0.00")
         if is_salaried:
-            std_deduction = min(Decimal("50000.00"), inp.gross_annual_salary)
+            std_deduction = min(rules.old_regime_std_deduction, inp.gross_annual_salary)
             allowed_deductions["Standard Deduction (Section 16(ia))"] = std_deduction
 
         # HRA Exemption (Section 10(13A))
@@ -214,19 +194,9 @@ class IndianTaxEngine:
         tax_on_income = Decimal("0.00")
 
         if is_senior:
-            slabs = [
-                ("Up to ₹3,00,000", Decimal("0"), Decimal("300000"), Decimal("0.0")),
-                ("₹3,00,001 to ₹5,00,000", Decimal("300000"), Decimal("500000"), Decimal("5.0")),
-                ("₹5,00,001 to ₹10,00,000", Decimal("500000"), Decimal("1000000"), Decimal("20.0")),
-                ("Above ₹10,00,000", Decimal("1000000"), Decimal("9999999999"), Decimal("30.0")),
-            ]
+            slabs = OLD_REGIME_SENIOR_SLABS
         else:
-            slabs = [
-                ("Up to ₹2,50,000", Decimal("0"), Decimal("250000"), Decimal("0.0")),
-                ("₹2,50,001 to ₹5,00,000", Decimal("250000"), Decimal("500000"), Decimal("5.0")),
-                ("₹5,00,001 to ₹10,00,000", Decimal("500000"), Decimal("1000000"), Decimal("20.0")),
-                ("Above ₹10,00,000", Decimal("1000000"), Decimal("9999999999"), Decimal("30.0")),
-            ]
+            slabs = OLD_REGIME_GENERAL_SLABS
 
         for desc, lower, upper, rate in slabs:
             if taxable_income > lower:
@@ -242,8 +212,8 @@ class IndianTaxEngine:
 
         # Section 87A Rebate for Old Regime (Up to ₹5,00,000 taxable income, max ₹12,500)
         rebate_87a = Decimal("0.00")
-        if taxable_income <= Decimal("500000.00"):
-            rebate_87a = min(tax_on_income, Decimal("12500.00"))
+        if taxable_income <= rules.old_regime_rebate_limit:
+            rebate_87a = min(tax_on_income, rules.old_regime_rebate_max)
 
         tax_after_rebate = max(Decimal("0.00"), tax_on_income - rebate_87a)
 
@@ -253,20 +223,21 @@ class IndianTaxEngine:
         # 4% Health and Education Cess
         cess = Decimal("0.00")
         if (tax_after_rebate + surcharge) > Decimal("0"):
-            cess = (tax_after_rebate + surcharge) * Decimal("0.04")
+            cess = (tax_after_rebate + surcharge) * rules.cess_rate
 
         total_tax = round_to_nearest_ten(tax_after_rebate + surcharge + cess)
         effective_rate = float((total_tax / gross_income * 100)) if gross_income > 0 else 0.0
 
         citations = [
             "Income Tax Act 1961 Section 115BAC(6) - Option to exercise Old Tax Regime",
-            "Section 87A - Rebate up to ₹12,500 for taxable income up to ₹5,00,000",
+            f"Section 87A - Rebate up to ₹{rules.old_regime_rebate_max:,.0f} for taxable income up to ₹{rules.old_regime_rebate_limit:,.0f}",
             "Chapter VI-A Deductions: Sections 80C (₹1.5L), 80D (Health), 80CCD(1B) (₹50k NPS)",
             "Section 24(b) - Deduction for interest on borrowed capital for house property up to ₹2,00,000"
         ]
 
         return RegimeTaxBreakdown(
             regime="old",
+            financial_year=rules.financial_year,
             assessment_year=ay,
             gross_total_income=gross_income,
             standard_deduction=std_deduction,
@@ -287,6 +258,11 @@ class IndianTaxEngine:
 
     @classmethod
     def compare_regimes(cls, inp: TaxCalculationInput) -> TaxComparisonResponse:
+        fy = resolve_financial_year(
+            financial_year=inp.financial_year,
+            assessment_year=inp.assessment_year
+        )
+        rules = get_rules(fy)
         new_res = cls.calculate_new_regime(inp)
         old_res = cls.calculate_old_regime(inp)
 
@@ -295,7 +271,7 @@ class IndianTaxEngine:
             savings = old_res.total_tax_liability - new_res.total_tax_liability
             explanation = (
                 f"The New Tax Regime is more beneficial, saving you ₹{savings:,.0f} in tax liability. "
-                f"Under the New Regime (FY 24-25 / AY 25-26), lower slab rates and a higher standard deduction "
+                f"Under the New Regime (FY {rules.financial_year} / AY {rules.assessment_year}), lower slab rates and a higher standard deduction "
                 f"of ₹{new_res.standard_deduction:,.0f} provide greater net savings than your available Old Regime deductions."
             )
         else:
@@ -312,7 +288,8 @@ class IndianTaxEngine:
             missing_notes = "You have claimed minimal deductions under Old Regime. If you pay rent (HRA) or have EPF/NPS contributions, claiming them may further reduce Old Regime tax."
 
         return TaxComparisonResponse(
-            assessment_year=inp.assessment_year,
+            financial_year=rules.financial_year,
+            assessment_year=rules.assessment_year,
             taxpayer_type=inp.taxpayer_type,
             recommended_regime=recommended,
             tax_savings=savings,

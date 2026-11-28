@@ -24,7 +24,8 @@ def compare_tax_regimes(
         try:
             record = TaxRecord(
                 user_id=current_user.id,
-                assessment_year=tax_in.assessment_year,
+                financial_year=comparison.financial_year,
+                assessment_year=comparison.assessment_year,
                 gross_income=tax_in.gross_annual_salary + tax_in.other_income,
                 total_deductions=comparison.old_regime.total_deductions,
                 regime=comparison.recommended_regime,

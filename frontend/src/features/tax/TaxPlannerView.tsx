@@ -15,8 +15,21 @@ import { TaxComparisonResult } from '../../types';
 import { Card, Badge, Button, PageHeader } from '../../components/ui';
 import { KnowMore } from '../../components/KnowMore';
 
+const getCurrentFinancialYear = (): string => {
+  const today = new Date();
+  const year = today.getFullYear();
+  const month = today.getMonth() + 1; // 1 to 12
+  const startYear = month >= 4 ? year : year - 1;
+  const endYear = (startYear + 1) % 100;
+  return `${startYear}-${endYear.toString().padStart(2, '0')}`;
+};
+
 export const TaxPlannerView: React.FC = () => {
-  const [assessmentYear, setAssessmentYear] = useState('2025-26');
+  const [financialYear, setFinancialYear] = useState<string>(() => {
+    const current = getCurrentFinancialYear();
+    const supported = ['2024-25', '2025-26', '2026-27'];
+    return supported.includes(current) ? current : '2025-26';
+  });
   const [taxpayerType, setTaxpayerType] = useState('salaried');
   const [grossSalary, setGrossSalary] = useState<number>(1450000);
   const [otherIncome, setOtherIncome] = useState<number>(50000);
@@ -40,7 +53,7 @@ export const TaxPlannerView: React.FC = () => {
       const res = await apiRequest<TaxComparisonResult>('/tax/compare', {
         method: 'POST',
         body: JSON.stringify({
-          assessment_year: assessmentYear,
+          financial_year: financialYear,
           taxpayer_type: taxpayerType,
           gross_annual_salary: grossSalary,
           other_income: otherIncome,
@@ -73,7 +86,7 @@ export const TaxPlannerView: React.FC = () => {
       {/* Page Header */}
       <PageHeader
         title="Tax Planning: New vs Old Regime"
-        description="Compare take-home pay and tax liability under India's New and Old Tax Regimes for AY 2025-26 and AY 2024-25."
+        description="Compare take-home pay and tax liability under India's New and Old Tax Regimes for FY 2024-25, FY 2025-26, and FY 2026-27."
         icon={<ReceiptIndianRupee className="w-4 h-4 text-[#6478E8]" />}
         badge={<KnowMore termId="tax_regime" variant="badge" label="About Tax Regimes" />}
       />
@@ -93,15 +106,16 @@ export const TaxPlannerView: React.FC = () => {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-[#172033] mb-1">
-                Assessment Year
+                Financial Year
               </label>
               <select
-                value={assessmentYear}
-                onChange={(e) => setAssessmentYear(e.target.value)}
+                value={financialYear}
+                onChange={(e) => setFinancialYear(e.target.value)}
                 className="w-full bg-white border border-[#E6EAF0] rounded-xl px-3 py-2 text-xs text-[#172033] font-medium focus:outline-none focus:border-[#6478E8] transition-all"
               >
-                <option value="2025-26">AY 2025-26 (FY 2024-25)</option>
-                <option value="2024-25">AY 2024-25 (FY 2023-24)</option>
+                <option value="2024-25">FY 2024-25 (AY 2025-26)</option>
+                <option value="2025-26">FY 2025-26 (AY 2026-27)</option>
+                <option value="2026-27">FY 2026-27 (AY 2027-28)</option>
               </select>
             </div>
             <div>
@@ -274,7 +288,7 @@ export const TaxPlannerView: React.FC = () => {
                   <p className="text-xs sm:text-sm text-[#172033] font-medium leading-relaxed">
                     {result.explanation || (
                       <>
-                        Under AY {result.assessment_year}, selecting the{' '}
+                        Under FY {result.financial_year || result.assessment_year} (AY {result.assessment_year}), selecting the{' '}
                         <strong>{result.recommended_regime.toUpperCase()} Regime</strong> minimizes your total statutory tax liability
                         to <strong>{formatINR(Number(result.recommended_regime.toLowerCase() === 'new' ? result.new_regime.total_tax_liability : result.old_regime.total_tax_liability))}</strong>.
                       </>
