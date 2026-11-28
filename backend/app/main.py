@@ -243,6 +243,6 @@ async def global_exception_handler(request: Request, exc: Exception):
         headers["Access-Control-Allow-Credentials"] = "true"
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": "An internal server error occurred while processing statement."},
+        content={"detail": "An internal server error occurred. Please try again."},
         headers=headers
     )

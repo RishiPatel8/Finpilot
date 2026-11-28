@@ -54,7 +54,7 @@ export const signInWithGoogle = async (): Promise<string> => {
     // In development mode, handle domain authorization errors (e.g., 127.0.0.1 vs localhost)
     if (!import.meta.env.PROD && (error?.code === 'auth/unauthorized-domain' || error?.message?.includes('unauthorized-domain'))) {
       console.warn('Firebase auth/unauthorized-domain detected in development. Using development session fallback.');
-      const mockEmail = `demo_user_${Math.floor(Math.random() * 900 + 100)}@finpilot.local`;
+      const mockEmail = `demo_user_${Math.floor(Math.random() * 900 + 100)}@example.com`;
       return `mock-firebase:g_${Date.now()}:${mockEmail}:Demo User`;
     }
     throw error;
