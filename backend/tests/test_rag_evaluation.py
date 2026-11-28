@@ -1,0 +1,127 @@
+"""
+Automated RAG Evaluation Benchmark Suite for FinPilot Statutory Retrieval Engine.
+
+Evaluates retrieval quality across 20 canonical Indian tax, banking, investment,
+and wealth-planning questions using standard IR metrics:
+- Recall@1
+- Recall@3
+- Recall@5
+- Mean Reciprocal Rank (MRR)
+- Key Fact / Keyword Coverage
+"""
+
+import json
+from pathlib import Path
+import pytest
+from app.rag.knowledge import KnowledgeRetriever
+from app.rag.store import rag_store
+
+
+@pytest.fixture(scope="module", autouse=True)
+def prepare_rag_store():
+    # Force full ingestion of expanded corpus
+    rag_store.ingest_corpus(force=True)
+
+
+def load_eval_dataset():
+    eval_file = Path(__file__).parent / "eval_dataset.json"
+    with open(eval_file, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_rag_evaluation_benchmark_metrics():
+    dataset = load_eval_dataset()
+    total_queries = len(dataset)
+    assert total_queries >= 15, "Evaluation dataset must contain at least 15 benchmark questions."
+
+    hits_at_1 = 0
+    hits_at_3 = 0
+    hits_at_5 = 0
+    reciprocal_ranks = []
+    keyword_coverage_scores = []
+
+    report_rows = []
+
+    for item in dataset:
+        qid = item["id"]
+        query = item["query"]
+        expected_doc_ids = set(item["expected_document_ids"])
+        expected_keywords = item.get("expected_keywords", [])
+
+        # Retrieve top 5 candidates with reranker enabled
+        results = KnowledgeRetriever.search(
+            query=query,
+            top_k=5,
+            initial_top_k=15,
+            use_reranker=True
+        )
+
+        retrieved_doc_ids = [r.get("document_id", r.get("id")) for r in results]
+
+        # Check Hits@k
+        hit_1 = bool(expected_doc_ids.intersection(set(retrieved_doc_ids[:1])))
+        hit_3 = bool(expected_doc_ids.intersection(set(retrieved_doc_ids[:3])))
+        hit_5 = bool(expected_doc_ids.intersection(set(retrieved_doc_ids[:5])))
+
+        if hit_1:
+            hits_at_1 += 1
+        if hit_3:
+            hits_at_3 += 1
+        if hit_5:
+            hits_at_5 += 1
+
+        # Calculate Reciprocal Rank
+        rr = 0.0
+        for rank, doc_id in enumerate(retrieved_doc_ids, start=1):
+            if doc_id in expected_doc_ids:
+                rr = 1.0 / rank
+                break
+        reciprocal_ranks.append(rr)
+
+        # Keyword / Key Fact Coverage in retrieved top-3 text
+        combined_text = " ".join([
+            f"{r.get('title', '')} {r.get('citation', '')} {r.get('content', '')}"
+            for r in results[:3]
+        ])
+        kw_hits = sum(1 for kw in expected_keywords if kw.lower() in combined_text.lower())
+        kw_ratio = kw_hits / max(1, len(expected_keywords))
+        keyword_coverage_scores.append(kw_ratio)
+
+        report_rows.append({
+            "qid": qid,
+            "query": query[:45] + "...",
+            "target": list(expected_doc_ids)[0],
+            "top1": retrieved_doc_ids[0] if retrieved_doc_ids else "NONE",
+            "hit@1": hit_1,
+            "hit@3": hit_3,
+            "hit@5": hit_5,
+            "rr": round(rr, 3),
+            "kw_cov": round(kw_ratio, 2)
+        })
+
+    recall_at_1 = hits_at_1 / total_queries
+    recall_at_3 = hits_at_3 / total_queries
+    recall_at_5 = hits_at_5 / total_queries
+    mrr = sum(reciprocal_ranks) / total_queries
+    avg_keyword_coverage = sum(keyword_coverage_scores) / total_queries
+
+    print("\n" + "=" * 80)
+    print("FINPILOT STATUTORY RAG BENCHMARK EVALUATION REPORT")
+    print("=" * 80)
+    for r in report_rows:
+        print(f"[{r['qid']}] Hit@1:{r['hit@1']} Hit@3:{r['hit@3']} Hit@5:{r['hit@5']} RR:{r['rr']} KW:{r['kw_cov']} | {r['query']}")
+    print("-" * 80)
+    print(f"Total Evaluation Queries: {total_queries}")
+    print(f"Recall@1: {recall_at_1 * 100:.1f}% (Benchmark Target: >= 85%)")
+    print(f"Recall@3: {recall_at_3 * 100:.1f}% (Benchmark Target: >= 95%)")
+    print(f"Recall@5: {recall_at_5 * 100:.1f}% (Benchmark Target: 100%)")
+    print(f"Mean Reciprocal Rank (MRR): {mrr:.3f} (Benchmark Target: >= 0.85)")
+    print(f"Avg Key Fact Coverage: {avg_keyword_coverage * 100:.1f}% (Benchmark Target: >= 90%)")
+    print("=" * 80)
+
+    # Benchmark Quality Assertions
+    assert recall_at_1 >= 0.85, f"Recall@1 ({recall_at_1:.2f}) failed benchmark target 0.85"
+    assert recall_at_3 >= 0.95, f"Recall@3 ({recall_at_3:.2f}) failed benchmark target 0.95"
+    assert recall_at_5 >= 0.99, f"Recall@5 ({recall_at_5:.2f}) failed benchmark target 1.00"
+    assert mrr >= 0.85, f"MRR ({mrr:.3f}) failed benchmark target 0.85"
+    assert avg_keyword_coverage >= 0.90, f"Keyword coverage ({avg_keyword_coverage:.2f}) failed benchmark target 0.90"

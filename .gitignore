@@ -44,6 +44,8 @@ frontend/node_modules/
 dist/
 frontend/dist/
 .npm
+# Logs
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -77,6 +79,8 @@ firebase-credentials.json
 *.csv
 !test_*.csv
 
-# Scratch directory
+# Scratch directory & files
 scratch/
+scratch_*
+audit_checklist_*.txt
 

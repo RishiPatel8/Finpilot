@@ -1,0 +1,142 @@
+[
+  {
+    "id": "eval-01",
+    "query": "What are the new tax slabs and enhanced standard deduction under Section 115BAC for AY 2025-26?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-115bac-ay2526"],
+    "expected_keywords": ["115BAC", "75,000", "3,00,000", "87A"]
+  },
+  {
+    "id": "eval-02",
+    "query": "How much can I earn without paying any income tax with the standard deduction and 87A rebate?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-115bac-ay2526"],
+    "expected_keywords": ["7,75,000", "87A", "75,000"]
+  },
+  {
+    "id": "eval-03",
+    "query": "What are the capital gains tax rates on listed stocks and equity mutual funds under 112A and 111A post Finance Act 2024?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-ltcg-equity-112a"],
+    "expected_keywords": ["112A", "111A", "12.5%", "20%", "1,25,000"]
+  },
+  {
+    "id": "eval-04",
+    "query": "What is the capital gains tax on selling a residential property bought before July 23, 2024? Do I get indexation?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-real-estate-ltcg-choice"],
+    "expected_keywords": ["12.5%", "20%", "indexation", "grandfathering", "Section 112"]
+  },
+  {
+    "id": "eval-05",
+    "query": "How are debt mutual funds taxed after Section 50AA came into effect? Can I get indexation benefits?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-debt-mutual-funds-50aa"],
+    "expected_keywords": ["50AA", "slab", "short-term", "indexation"]
+  },
+  {
+    "id": "eval-06",
+    "query": "What is the presumptive taxation turnover limit under Section 44ADA for freelance software engineers and consultants?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-44ada-freelancers"],
+    "expected_keywords": ["44ADA", "75 Lakh", "50%"]
+  },
+  {
+    "id": "eval-07",
+    "query": "What are the deduction limits under Section 80C, 80D health insurance, and 80CCD(1B) for NPS in the old regime?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-chapter-via-old-regime"],
+    "expected_keywords": ["80C", "1,50,000", "80D", "25,000", "80CCD", "50,000"]
+  },
+  {
+    "id": "eval-08",
+    "query": "How is HRA exemption calculated under Section 10(13A) and Rule 2A?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-hra-exemption-formula"],
+    "expected_keywords": ["10(13A)", "Rule 2A", "50%", "40%", "10%"]
+  },
+  {
+    "id": "eval-09",
+    "query": "When are advance tax quarterly installments due under Section 208 and 234C, and what are the penalties?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-advance-tax-schedules"],
+    "expected_keywords": ["June 15", "September 15", "December 15", "March 15", "234C"]
+  },
+  {
+    "id": "eval-10",
+    "query": "What are the TCS rates on foreign remittances under LRS for overseas tour packages and investing abroad?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-tds-tcs-lrs"],
+    "expected_keywords": ["206C", "LRS", "20%", "7 Lakh"]
+  },
+  {
+    "id": "eval-11",
+    "query": "Can I claim full tax deduction for interest on higher education loan under Section 80E without upper ceiling?",
+    "topic": "tax",
+    "expected_document_ids": ["doc-tax-education-loan-80e"],
+    "expected_keywords": ["80E", "8", "higher education", "interest"]
+  },
+  {
+    "id": "eval-12",
+    "query": "How much of my bank fixed deposit and savings account is insured by DICGC if the bank collapses?",
+    "topic": "banking",
+    "expected_document_ids": ["doc-bank-dicgc-insurance"],
+    "expected_keywords": ["DICGC", "5,00,000", "Five Lakhs", "90 days"]
+  },
+  {
+    "id": "eval-13",
+    "query": "Can my bank charge foreclosure charges or prepayment penalties if I prepay my floating rate home loan?",
+    "topic": "banking",
+    "expected_document_ids": ["doc-rbi-foreclosure-prepayment-rules"],
+    "expected_keywords": ["foreclosure", "prepayment", "floating", "prohibited", "zero"]
+  },
+  {
+    "id": "eval-14",
+    "query": "What are the maximum Loan-to-Value LTV ratios permitted by RBI for housing loans of different ticket sizes?",
+    "topic": "banking",
+    "expected_document_ids": ["doc-rbi-ltv-ratio-caps"],
+    "expected_keywords": ["LTV", "90%", "80%", "75%", "30 Lakh"]
+  },
+  {
+    "id": "eval-15",
+    "query": "What is the maximum recommended FOIR or DTI ratio for home loan eligibility according to prudent underwriting?",
+    "topic": "banking",
+    "expected_document_ids": ["doc-rbi-foir-dti-lending"],
+    "expected_keywords": ["FOIR", "DTI", "40%", "50%"]
+  },
+  {
+    "id": "eval-16",
+    "query": "What CIBIL score is considered prime and what is the recommended credit card utilization ratio?",
+    "topic": "banking",
+    "expected_document_ids": ["doc-rbi-credit-score-cibil"],
+    "expected_keywords": ["750", "30%", "utilization", "CIBIL"]
+  },
+  {
+    "id": "eval-17",
+    "query": "What is the maximum residual maturity and instant redemption limit for SEBI liquid mutual funds?",
+    "topic": "investment",
+    "expected_document_ids": ["doc-invest-sebi-liquid-funds"],
+    "expected_keywords": ["91 days", "50,000", "exit load", "IMPS"]
+  },
+  {
+    "id": "eval-18",
+    "query": "Is Sovereign Gold Bond maturity interest and capital gains completely tax free under Section 47(viic)?",
+    "topic": "investment",
+    "expected_document_ids": ["doc-sgb-gold-investment"],
+    "expected_keywords": ["SGB", "2.50%", "47(viic)", "exempt", "8 years"]
+  },
+  {
+    "id": "eval-19",
+    "query": "What is the safe withdrawal rate SWR recommended for early retirement FIRE in the Indian macroeconomic context?",
+    "topic": "retirement",
+    "expected_document_ids": ["doc-fire-swr-indian-context"],
+    "expected_keywords": ["SWR", "3.0%", "3.5%", "inflation", "FIRE"]
+  },
+  {
+    "id": "eval-20",
+    "query": "How does the 50-30-20 rule divide monthly take-home salary between needs, wants, and savings in India?",
+    "topic": "budget",
+    "expected_document_ids": ["doc-fp-50-30-20-budgeting"],
+    "expected_keywords": ["50%", "30%", "20%", "Needs", "Wants", "Savings"]
+  }
+]

@@ -6,17 +6,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
+    ENV: str = "development"
     DEBUG: bool = True
     APP_NAME: str = "FinPilot AI"
     API_V1_STR: str = "/api/v1"
     
     # Security
     SECRET_KEY: str = "change-this-in-production-to-a-secure-random-32-char-key"
+    JWT_SECRET: str = "change-this-in-production-to-a-secure-random-32-char-key"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
 
-    # Database
+    # Database & Redis
     DATABASE_URL: str = "sqlite:///./finpilot.db"
+    REDIS_URL: str = "redis://localhost:6379/0"
     
     # CORS
     ALLOWED_ORIGINS: Union[str, List[str]] = [
@@ -34,10 +37,26 @@ class Settings(BaseSettings):
             return v
         return []
 
-    # AI Configuration (Cloud-only Gemini & Deterministic Mock)
+    # AI Configuration (Gemini Embeddings + Groq/Gemini LLM)
     LLM_PROVIDER: str = "mock"  # mock, gemini, groq
+    LLM_BASE_URL: str = ""
     LLM_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_MODEL: str = "openai/gpt-4o-mini"
+    OPENROUTER_MODEL_FALLBACK: str = "meta-llama/llama-3.3-70b-instruct"
+    EMBEDDING_API_KEY: str = ""
     LLM_MODEL: str = "gemini-1.5-flash"
+    LLM_MODEL_MAIN: str = "gemini-1.5-flash"
+    LLM_MODEL_FAST: str = "gemini-1.5-flash"
+    EMBEDDING_MODEL: str = "text-embedding-004"
+    EMBEDDING_DIM: int = 768
+    RAG_TOP_K: int = 4
+    RAG_CANDIDATES: int = 20
+    RAG_MIN_COSINE: float = 0.55
+    AGENT_MAX_STEPS: int = 5
+    ACTION_TTL_SECONDS: int = 900
     LLM_TIMEOUT_SECONDS: float = 15.0
 
     @field_validator("LLM_MODEL", mode="before")

@@ -29,6 +29,7 @@ from app.models.telegram import (
     TelegramProcessedUpdate,
     TelegramNotificationLog,
 )
+from app.models.rag import RAGChunk, StatutoryChunk, VectorType
 
 __all__ = [
     "User",
@@ -54,4 +55,7 @@ __all__ = [
     "TelegramLinkCode",
     "TelegramProcessedUpdate",
     "TelegramNotificationLog",
+    "RAGChunk",
+    "StatutoryChunk",
+    "VectorType",
 ]

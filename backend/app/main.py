@@ -17,8 +17,20 @@ logger = logging.getLogger("finpilot")
 
 # Ensure database tables exist and update schema
 try:
+    # 1. On PostgreSQL / Neon serverless, enable pgvector extension prior to table creation
+    if not engine.url.drivername.startswith("sqlite"):
+        try:
+            with engine.connect() as ext_conn:
+                ext_conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector;")
+                ext_conn.commit()
+                logger.info("Neon/PostgreSQL 'vector' extension verified.")
+        except Exception as ext_err:
+            logger.warning(f"Note on 'vector' extension check: {ext_err}")
+
+    # 2. Create tables
     Base.metadata.create_all(bind=engine)
-    # Check schema to ensure newly added columns are present in both SQLite and PostgreSQL
+
+    # 3. Check schema to ensure newly added columns are present in both SQLite and PostgreSQL
     with engine.connect() as conn:
         if engine.url.drivername.startswith("sqlite"):
             result = conn.exec_driver_sql("PRAGMA table_info(transactions);")
@@ -52,6 +64,19 @@ try:
             for col_name, col_type in liab_cols_to_add:
                 if col_name not in existing_liab_cols:
                     conn.exec_driver_sql(f"ALTER TABLE liabilities ADD COLUMN {col_name} {col_type};")
+
+            rag_result = conn.exec_driver_sql("PRAGMA table_info(rag_chunks);")
+            existing_rag_cols = {row[1] for row in rag_result.fetchall()}
+            rag_cols_to_add = [
+                ("source_type", "VARCHAR(32) DEFAULT 'statute'"),
+                ("review_by", "VARCHAR(32)"),
+                ("valid_from", "VARCHAR(32)"),
+                ("verification", "VARCHAR(64)"),
+            ]
+            for col_name, col_type in rag_cols_to_add:
+                if col_name not in existing_rag_cols:
+                    conn.exec_driver_sql(f"ALTER TABLE rag_chunks ADD COLUMN {col_name} {col_type};")
+
             conn.commit()
         else:
             # PostgreSQL / Neon schema sync
@@ -80,6 +105,38 @@ try:
             ]
             for col_name, col_type in pg_liab_cols:
                 conn.exec_driver_sql(f"ALTER TABLE liabilities ADD COLUMN IF NOT EXISTS {col_name} {col_type};")
+
+            pg_rag_cols = [
+                ("source_type", "VARCHAR(32) DEFAULT 'statute'"),
+                ("review_by", "VARCHAR(32)"),
+                ("valid_from", "VARCHAR(32)"),
+                ("verification", "VARCHAR(64)"),
+            ]
+            for col_name, col_type in pg_rag_cols:
+                conn.exec_driver_sql(f"ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS {col_name} {col_type};")
+
+            # 4. Create HNSW vector index and GIN full-text index on rag_chunks
+            try:
+                conn.exec_driver_sql("""
+                    CREATE INDEX IF NOT EXISTS idx_rag_chunks_embedding_hnsw
+                    ON rag_chunks
+                    USING hnsw (embedding vector_cosine_ops)
+                    WITH (m = 16, ef_construction = 64);
+                """)
+                # PostgreSQL Generated TSVector GIN Index
+                try:
+                    conn.exec_driver_sql("""
+                        CREATE INDEX IF NOT EXISTS idx_rag_chunks_tsv_gin
+                        ON rag_chunks
+                        USING gin(to_tsvector('english', coalesce(title, '') || ' ' || coalesce(citation, '') || ' ' || coalesce(content, '')));
+                    """)
+                except Exception as gin_err:
+                    logger.debug(f"GIN index check: {gin_err}")
+
+                logger.info("Neon/PostgreSQL HNSW vector cosine and GIN full-text indexes verified on rag_chunks.")
+            except Exception as idx_err:
+                logger.warning(f"RAG indexes creation note: {idx_err}")
+
             conn.commit()
     logger.info(f"Database tables and schema initialized successfully on {engine.url.drivername} (host={engine.url.host or 'local'}, db={engine.url.database}).")
 except Exception as e:
@@ -138,6 +195,15 @@ def root_health():
 
 # Mount API V1
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+@app.on_event("startup")
+def warmup_rag_store():
+    try:
+        from app.rag.store import rag_store
+        rag_store.ingest_corpus()
+        logger.info(f"RAG store primed on startup with {len(rag_store.chunks)} chunks.")
+    except Exception as e:
+        logger.warning(f"RAG store startup warmup note: {e}")
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
