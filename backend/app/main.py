@@ -200,8 +200,36 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 def warmup_rag_store():
     try:
         from app.rag.store import rag_store
-        rag_store.ingest_corpus()
-        logger.info(f"RAG store primed on startup with {len(rag_store.chunks)} chunks.")
+        from app.models.rag import RAGChunk
+        from app.db.session import SessionLocal
+
+        # In test mode (ENV=test), prime in-memory store using deterministic provider
+        env = getattr(settings, "ENV", getattr(settings, "ENVIRONMENT", "")).lower()
+        if env == "test":
+            from app.rag.embeddings import DeterministicEmbeddingProvider
+            rag_store.embedding_provider = DeterministicEmbeddingProvider()
+            rag_store.ingest_corpus()
+            logger.info(f"RAG store primed for test mode with {len(rag_store.chunks)} chunks.")
+            return
+
+        # Production / Normal server start: never call an external embedding API
+        has_active_rows = False
+        try:
+            with SessionLocal() as db:
+                active_chunks = db.query(RAGChunk).filter(RAGChunk.is_active.is_(True)).all()
+                if active_chunks:
+                    has_active_rows = True
+                    rag_store.chunks = [c.to_dict() for c in active_chunks]
+                    rag_store._is_ingested = True
+                    logger.info(f"Loaded {len(rag_store.chunks)} active RAG chunks from database on startup.")
+        except Exception as db_err:
+            logger.warning(f"Note checking rag_chunks on startup: {db_err}")
+
+        if not has_active_rows:
+            logger.warning(
+                "WARNING: rag_chunks table is empty. Server started without calling external embedding API. "
+                "Please run the offline ingestion script: python scripts/ingest.py (or backend/scripts/ingest.py)."
+            )
     except Exception as e:
         logger.warning(f"RAG store startup warmup note: {e}")
 

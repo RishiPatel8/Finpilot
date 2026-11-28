@@ -212,3 +212,29 @@ def test_chunker_overlap_repeats_previous_point_only_when_under_60_tokens():
     last_chunk = chunks[-1]
     if "4. Final point" in last_chunk["content"]:
         assert "Very long regulatory clause" not in last_chunk["content"]
+
+
+def test_warmup_rag_store_never_calls_embedding_api_in_production(monkeypatch):
+    """Asserts that on server startup (outside test mode), no network embedding API is called."""
+    from unittest.mock import MagicMock
+    from app.core.config import settings
+    from app.main import warmup_rag_store
+    from app.rag.store import rag_store
+
+    # Simulate production environment
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+
+    # Mock embed_batch and embed_text on the provider
+    mock_batch = MagicMock()
+    mock_text = MagicMock()
+    monkeypatch.setattr(rag_store.embedding_provider, "embed_batch", mock_batch)
+    monkeypatch.setattr(rag_store.embedding_provider, "embed_text", mock_text)
+
+    # Call warmup
+    warmup_rag_store()
+
+    # Verify no embedding calls were made
+    mock_batch.assert_not_called()
+    mock_text.assert_not_called()
+
