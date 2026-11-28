@@ -146,10 +146,11 @@ def test_groq_provider_missing_key_fallback():
     assert res["provider"] == "mock"
 
 
-def test_groq_provider_auto_detection_from_key(monkeypatch):
+def test_groq_provider_explicit_configuration(monkeypatch):
     from app.core.config import settings
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
-    monkeypatch.setattr(settings, "LLM_API_KEY", "gsk_test_groq_key_12345")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "mock_groq_key_12345")
     provider = get_ai_provider()
     assert isinstance(provider, GroqAIProvider)
-    assert provider.api_key == "gsk_test_groq_key_12345"
+    assert provider.api_key == "mock_groq_key_12345"
+

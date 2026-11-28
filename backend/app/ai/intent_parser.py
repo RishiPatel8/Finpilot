@@ -344,6 +344,72 @@ class AgentIntentParser:
                 extracted_parameters={"query_type": "debts"}
             )
 
+        # 5C-2. List / Search / Find Transactions: "find me the last 5 transaction with rishi", "what was the last payment made to rishi give only one transcation"
+        is_txn_query = (
+            any(p in ql for p in [
+                "transaction", "transactions", "transcation", "transcations",
+                "payment", "payments", "purchases", "expenses with", "spent with", "spent on",
+                "paid to", "payment made to", "payments made to", "sent to"
+            ])
+            and any(w in ql for w in [
+                "find", "show", "list", "search", "get", "what", "display", "check", "filter", "view", "recent", "last", "latest", "tell me", "give"
+            ])
+            and not any(cmd in ql for cmd in [
+                "add transaction", "add transcation", "record transaction", "record transcation",
+                "create transaction", "new transaction", "log transaction", "save transaction"
+            ])
+            and not any(rec in ql for rec in [
+                "recurring", "subscription", "upcoming", "next month", "due next", "overspend", "over budget"
+            ])
+        )
+        if is_txn_query:
+            # 1. Extract limit
+            limit_val = 5
+            m_limit = re.search(r"\b(?:last|top|first|recent|give|show|only)?\s*(\d+)\s*(?:transactions?|transcations?|payments?)?\b", ql)
+            if m_limit:
+                val = int(m_limit.group(1))
+                if 1 <= val <= 50:
+                    limit_val = val
+            elif any(w in ql for w in [
+                "only one", "just one", "give one", "give only one", "single",
+                "last payment", "latest payment", "last transaction", "last transcation"
+            ]):
+                limit_val = 1
+
+            # 2. Extract transaction type (expense vs income)
+            req_type = None
+            if any(p in ql for p in ["payment made to", "paid to", "payment to", "spent on", "sent to", "expense"]):
+                req_type = "expense"
+            elif any(p in ql for p in ["received from", "received by", "refund from", "income"]):
+                req_type = "income"
+
+            # 3. Extract search term / counterparty (e.g. "with rishi", "made to rishi", "for swiggy", "at starbucks", "to mohan")
+            query_term = None
+            m_term = re.search(r"\b(?:with|made to|sent to|paid to|to|from|for|at|on)\s+([a-zA-Z0-9_\-\s]+?)(?:\s+in|\s+during|\s*$)", q, re.IGNORECASE)
+            if m_term:
+                raw_term = m_term.group(1).strip()
+                # Clean out directive/formatting noise words and numbers
+                clean_term = re.sub(
+                    r"(?i)\b(?:give|show|tell|only|just|single|one|first|last|latest|recent|transactions?|transcations?|payments?|records?|entries|entry|the|my|all|please|\d+)\b",
+                    "",
+                    raw_term
+                )
+                clean_term = re.sub(r"\s+", " ", clean_term).strip()
+                if clean_term:
+                    query_term = clean_term
+
+            return ParsedIntent(
+                intent_type="READ_ANALYSIS",
+                action_type="list_transactions",
+                target_entity="transaction",
+                confidence=0.96,
+                extracted_parameters={
+                    "query_term": query_term,
+                    "limit": limit_val,
+                    "type": req_type
+                }
+            )
+
         # 5D. Debt & Loan Creation: "Add a debt of ₹1,000 to my friend at 1% monthly interest", "My friend owes me ₹5,000", "I borrowed ₹10,000 from my brother", "create a debt of 50,000 from Rohan"
         is_debt_creation = (
             any(p in ql for p in [
@@ -536,7 +602,20 @@ class AgentIntentParser:
                 )
 
         # 8. Record Income: "I received ₹45,000 salary today", "Record ₹15,000 bonus"
-        if any(p in ql for p in ["received", "salary", "earned", "got paid", "consulting income", "freelance income", "dividend received"]):
+        # Must not trigger on questions, tax simulations, or hypothetical salary queries
+        is_tax_or_analysis_q = (
+            any(w in ql for w in ["what is", "how much", "calculate", "compare", "tell me", "explain", "is it", "which", "should i", "can i"])
+            or any(w in ql for w in ["tax", "cess", "regime", "deduction", "standard deduction", "115bac", "87a", "rebate", "slab"])
+            or "?" in q
+        )
+        is_explicit_record = any(cmd in ql for cmd in ["record", "add", "log", "track", "note", "save"])
+        is_income_action = (
+            any(p in ql for p in ["received", "got paid", "credited", "dividend received", "consulting income", "freelance income"])
+            or (is_explicit_record and any(w in ql for w in ["salary", "income", "bonus"]))
+            or ("salary" in ql and any(w in ql for w in ["today", "yesterday", "this month", "credited", "deposited"]))
+        )
+
+        if not is_tax_or_analysis_q and is_income_action:
             amt = cls._extract_amount(ql)
             if amt:
                 cat = "Salary" if "salary" in ql else ("Freelance" if "freelance" in ql or "consulting" in ql else "Income")
@@ -557,11 +636,16 @@ class AgentIntentParser:
 
         # 9. Record Expense / Bank Transaction:
         # e.g. "add a bank transcation of 100rs sentt mohan", "Record ₹3,500 spent on groceries", "Spent 450 on coffee", "Add transaction 500 for dinner"
-        is_txn_write = any(p in ql for p in [
-            "spent", "spent on", "record expense", "add expense", "bought", "paid for", "paid ₹", "record ₹",
-            "transaction", "transcation", "bank transaction", "bank transcation", "add payment", "record payment",
-            "sent to", "sentt"
-        ])
+        is_read_query_flag = any(w in ql for w in ["find", "show", "list", "search", "get", "what", "display", "check", "filter", "view", "recent", "last", "tell me", "?"])
+        is_explicit_add_txn = any(p in ql for p in [
+            "add transaction", "add transcation", "record transaction", "record transcation",
+            "add a bank", "record a bank", "add bank transaction", "add bank transcation",
+            "record expense", "add expense", "add payment", "record payment",
+            "spent on", "bought", "paid for", "paid ₹", "record ₹", "sent to", "sentt"
+        ]) or (
+            any(w in ql for w in ["spent", "bought", "paid"]) and cls._extract_amount(ql) is not None
+        )
+        is_txn_write = not is_read_query_flag and is_explicit_add_txn
         if is_txn_write and not any(p in ql for p in ["whom i want to pay", "want to pay", "who do i owe", "what is the debt", "what are my debts", "budget"]):
             amt = cls._extract_amount(ql)
             if amt:

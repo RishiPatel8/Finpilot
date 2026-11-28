@@ -12,6 +12,7 @@ from app.schemas.financial import (
     CSVImportConfirmRequest
 )
 from app.finance.budget.engine import BudgetEngine
+from app.finance.statement.pipeline import extract_counterparty
 from app.api.deps import get_current_user
 
 router = APIRouter()
@@ -38,6 +39,7 @@ def create_transaction(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    cp_raw, cp_norm = extract_counterparty(txn_in.description)
     txn = Transaction(
         user_id=current_user.id,
         date=txn_in.date,
@@ -46,7 +48,9 @@ def create_transaction(
         category=txn_in.category,
         description=txn_in.description,
         source=txn_in.source,
-        is_recurring=txn_in.is_recurring
+        is_recurring=txn_in.is_recurring,
+        counterparty_raw=cp_raw,
+        counterparty_norm=cp_norm
     )
     db.add(txn)
     db.commit()

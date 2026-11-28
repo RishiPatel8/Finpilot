@@ -192,3 +192,16 @@ def cancel_recurring_transaction(
     Marks a recurring item as permanently cancelled, retaining historical reference.
     """
     return RecurringTransactionService.cancel_recurring(user=current_user, db=db, item_id=item_id)
+
+
+@router.delete("/{item_id}")
+def delete_recurring_transaction(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Permanently deletes a recurring transaction record.
+    """
+    RecurringTransactionService.delete_recurring(user=current_user, db=db, item_id=item_id)
+    return {"status": "success", "message": "Recurring transaction deleted successfully."}

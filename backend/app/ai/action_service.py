@@ -142,12 +142,24 @@ class ActionPlanner:
         elif action_type in ["pause_recurring_commitment", "cancel_recurring_commitment"]:
             name = params.get("name", "Subscription")
             action_verb = "Pause" if "pause" in action_type else "Cancel"
-            items = [
-                {"label": "Target Subscription", "value": name},
-                {"label": "Proposed Status", "value": "Paused" if "pause" in action_type else "Cancelled"},
-            ]
-            summary = f"{action_verb} {name} to exclude it from upcoming 30-day cash flow projections."
-            title = f"{action_verb} Subscription: {name}"
+            if params.get("all_commitments") or name.lower() == "all":
+                count = params.get("count", 1)
+                total = params.get("total_amount", 0.0)
+                items = [
+                    {"label": "Operation", "value": f"Delete / Cancel All Subscriptions"},
+                    {"label": "Total Active Subscriptions", "value": f"{count} active recurring commitments"},
+                    {"label": "Total Monthly Outflow", "value": f"₹{total:,.0f}/month"},
+                    {"label": "New Status", "value": "Cancelled / Removed"},
+                ]
+                summary = f"Cancel all {count} active recurring commitments totaling ₹{total:,.0f}/month from your forward cash-flow tracker."
+                title = f"Delete All Recurring Payments ({count} items)"
+            else:
+                items = [
+                    {"label": "Target Subscription", "value": name},
+                    {"label": "Proposed Status", "value": "Paused" if "pause" in action_type else "Cancelled"},
+                ]
+                summary = f"{action_verb} {name} to exclude it from upcoming 30-day cash flow projections."
+                title = f"{action_verb} Subscription: {name}"
 
         elif action_type == "update_budget":
             cat = params.get("category", "Living Expenses")
@@ -526,6 +538,22 @@ class ActionExecutor:
 
         elif atype in ["pause_recurring_commitment", "cancel_recurring_commitment"]:
             name = p.get("name", "").lower()
+            if p.get("all_commitments") or name == "all":
+                all_recs = db.query(RecurringTransaction).filter(
+                    RecurringTransaction.user_id == user.id,
+                    RecurringTransaction.status != "cancelled"
+                ).all()
+                count = len(all_recs)
+                for r in all_recs:
+                    RecurringTransactionService.cancel_recurring(user=user, db=db, item_id=r.id)
+                return {
+                    "entity": "recurring_transaction",
+                    "id": "all",
+                    "name": f"All {count} Recurring Commitments",
+                    "new_status": "cancelled",
+                    "cancelled_count": count
+                }
+
             rec = db.query(RecurringTransaction).filter(
                 RecurringTransaction.user_id == user.id,
                 RecurringTransaction.name.ilike(f"%{name}%")
@@ -535,9 +563,9 @@ class ActionExecutor:
                 raise ValueError(f"No active recurring commitment matching '{p.get('name')}' was found.")
 
             if atype == "pause_recurring_commitment":
-                res = RecurringTransactionService.pause_recurring(rec.id, user, db)
+                res = RecurringTransactionService.pause_recurring(user=user, db=db, item_id=rec.id)
             else:
-                res = RecurringTransactionService.cancel_recurring(rec.id, user, db)
+                res = RecurringTransactionService.cancel_recurring(user=user, db=db, item_id=rec.id)
 
             return {
                 "entity": "recurring_transaction",

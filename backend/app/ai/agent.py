@@ -202,14 +202,40 @@ class FinancialAgent:
             ).order_by(PendingAction.created_at.desc()).first()
 
             if active_pending:
+                import re
+                informal_affirmations = ["ok", "okay", "sure", "yep", "yeah"]
+                if any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
+                    return {
+                        "content": (
+                            "⚠️ **Button Confirmation Required**\n\n"
+                            "To prevent unintended modifications to your financial records, FinPilot requires all write actions "
+                            "to be confirmed via the explicit **Confirm & Execute** button on the proposed action card above.\n\n"
+                            "Typing conversational phrases like *'ok'* or *'sure'* does not authorize database modifications."
+                        ),
+                        "citations": ["FinPilot Safe Financial Execution Protocol"],
+                        "tool_invocations": [{
+                            "tool": "safe_write_guard",
+                            "summary": f"Blocked conversational execution via '{msg_clean}'. Button click required."
+                        }],
+                        "pending_action": {
+                            "id": active_pending.id,
+                            "action_type": active_pending.action_type,
+                            "target_entity": active_pending.target_entity,
+                            "status": "awaiting_confirmation",
+                            "parameters": active_pending.parameters,
+                            "preview": active_pending.preview,
+                            "expires_at": active_pending.expires_at.isoformat()
+                        },
+                        "clarification": None,
+                        "status": "awaiting_confirmation"
+                    }
+
                 confirm_indicators = [
-                    "confirm", "yes", "proceed", "execute", "create", "create it", "approve",
-                    "do it", "go ahead", "ok", "okay", "sure", "yep", "yeah", "save", "save it",
-                    "record it", "confirm the creation", "confirm creation", "create debt", "create the debt",
-                    "yes, confirm", "yes confirm", "confirm and execute", "please confirm", "confirm please"
+                    "confirm", "proceed", "execute", "create", "create it", "approve",
+                    "save", "save it", "record it", "confirm the creation", "confirm creation",
+                    "create debt", "create the debt", "confirm and execute", "please confirm", "confirm please"
                 ]
                 has_negative = any(neg in msg_lower for neg in ["don't", "dont", "do not", "cancel", "no", "nevermind", "abort", "stop", "reject"])
-                import re
                 is_confirm = (
                     any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in confirm_indicators)
                     and not has_negative
@@ -291,244 +317,42 @@ class FinancialAgent:
             db=db,
             page_context=page_context
         )
+        full_context["conversation_id"] = conversation_id
 
         # -------------------------------------------------------------
-        # STEP 4: Parse Natural Language Intent
+        # STEP 4: ONLY LLM-BASED TOOL CALLING (All Previous Heuristic Actions Removed)
         # -------------------------------------------------------------
-        intent: ParsedIntent = AgentIntentParser.parse(
-            message=msg_clean,
-            recent_history=recent_history,
-            context=full_context
-        )
-
-        # -------------------------------------------------------------
-        # STEP 5: Handle Unsupported Operations
-        # -------------------------------------------------------------
-        if intent.intent_type == "UNSUPPORTED":
-            return {
-                "content": intent.clarification_question,
-                "citations": ["FinPilot AI Security & Execution Policy"],
-                "tool_invocations": [],
-                "pending_action": None,
-                "clarification": None,
-                "status": "unsupported"
-            }
-
-        # -------------------------------------------------------------
-        # STEP 6: Handle Ambiguous Requests (Persist Clarification State)
-        # -------------------------------------------------------------
-        if intent.intent_type == "AMBIGUOUS" and intent.is_ambiguous:
-            structured_options = intent.structured_options or [
-                {"id": f"opt_{i+1}", "label": opt}
-                for i, opt in enumerate(intent.clarification_options or [])
-            ]
-
-            clarification_payload = None
-            if user:
-                amt = intent.extracted_parameters.get("amount")
-                persisted = ClarificationService.create_clarification(
-                    user_id=user.id,
-                    conversation_id=conversation_id,
-                    original_request=msg_clean,
-                    clarification_question=intent.clarification_question,
-                    options=structured_options,
-                    extracted_amount=float(amt) if amt is not None else None,
-                    db=db
-                )
-                clarification_payload = {
-                    "id": persisted.id,
-                    "question": persisted.clarification_question,
-                    "options": persisted.options,
-                    "expires_at": persisted.expires_at.isoformat()
-                }
-            else:
-                clarification_payload = {
-                    "id": "unauthenticated",
-                    "question": intent.clarification_question,
-                    "options": structured_options,
-                    "expires_at": None
-                }
-
-            return {
-                "content": intent.clarification_question,
-                "citations": ["FinPilot Disambiguation Protocol"],
-                "tool_invocations": [],
-                "pending_action": None,
-                "clarification": clarification_payload,
-                "status": "needs_clarification"
-            }
-
-        # -------------------------------------------------------------
-        # STEP 7: Handle Direct WRITE Actions
-        # -------------------------------------------------------------
-        if intent.intent_type == "WRITE_ACTION" and intent.action_type:
-            if not user:
-                return {
-                    "content": (
-                        "To record or modify financial records, please log in to your authenticated FinPilot account. "
-                        "Your financial records are strictly isolated and encrypted."
-                    ),
-                    "citations": ["FinPilot Authentication Protocol"],
-                    "tool_invocations": [],
-                    "pending_action": None,
-                    "clarification": None,
-                    "status": "authentication_required"
-                }
-
-            # Generate Staged Pending Action
-            pending = ActionPlanner.create_pending_action(
-                user=user,
-                action_type=intent.action_type,
-                target_entity=intent.target_entity or "record",
-                parameters=intent.extracted_parameters,
-                db=db,
-                channel=channel
-            )
-
-            # Build Formatted Review Message
-            prev = pending.preview
-            items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
-            review_message = (
-                f"### Action Proposal: {prev.get('title', intent.action_type)}\n\n"
-                f"{prev.get('summary', '')}\n\n"
-                f"**Review Details**:\n"
-                f"{items_str}\n\n"
-                f"> [!IMPORTANT]\n"
-                f"> {prev.get('disclaimer', '')}\n\n"
-                f"**Would you like me to confirm and execute this change, or cancel?**"
-            )
-
-            # Track in Conversation Memory
-            ConversationMemoryService.track_last_entity(
-                user=user,
-                entity_type=intent.target_entity or "action",
-                entity_name=intent.action_type,
-                metadata=intent.extracted_parameters,
-                db=db
-            )
-
-            return {
-                "content": review_message,
-                "citations": ["FinPilot Safe Financial Execution Protocol"],
-                "tool_invocations": [{
-                    "tool": "action_planner",
-                    "summary": f"Staged {intent.action_type} action awaiting confirmation (ID: {pending.id[:8]}...)"
-                }],
-                "pending_action": {
-                    "id": pending.id,
-                    "action_type": pending.action_type,
-                    "target_entity": pending.target_entity,
-                    "status": pending.status,
-                    "parameters": pending.parameters,
-                    "preview": pending.preview,
-                    "expires_at": pending.expires_at.isoformat()
-                },
-                "clarification": None,
-                "status": "awaiting_confirmation"
-            }
-
-        # -------------------------------------------------------------
-        # STEP 8: Deterministic Ledger Queries (Receivables & Debts)
-        # -------------------------------------------------------------
-        if intent.action_type == "list_receivables" and user:
-            from app.models.financial import Liability
-            receivables = db.query(Liability).filter(
-                Liability.user_id == user.id,
-                Liability.debt_type == "receivable",
-                Liability.status == "active"
-            ).all()
-
-            if not receivables:
-                content = (
-                    "📋 **Money Lent to Others (Receivables)**\n\n"
-                    "You currently have no recorded money lent to others.\n\n"
-                    "To record money you have lent, you can tell me: *\"My friend owes me ₹5,000\"* or "
-                    "*\"I lent ₹10,000 to Rohan at 1% monthly interest\"*."
-                )
-            else:
-                total_rec = sum(float(r.principal or 0.0) for r in receivables)
-                items_str = "\n".join([
-                    f"• **{r.counterparty or r.name}**: ₹{_format_inr(float(r.principal))} "
-                    f"({float(r.interest_rate or 0.0)}% {r.interest_period or 'monthly'}, Status: {(r.status or 'active').title()})"
-                    for r in receivables
-                ])
-                content = (
-                    f"📋 **Money Lent to Others (Receivables)**\n\n"
-                    f"{items_str}\n\n"
-                    f"**Total Outstanding Receivables:** ₹{_format_inr(total_rec)}"
-                )
-
-            return {
-                "content": content,
-                "citations": ["FinPilot Real-Time Debt & Receivables Ledger"],
-                "tool_invocations": [{
-                    "tool": "receivables_ledger",
-                    "summary": f"Retrieved {len(receivables)} active receivable records."
-                }],
-                "pending_action": None,
-                "clarification": None,
-                "status": "success",
-                "provider": "deterministic-ledger"
-            }
-
-        if intent.action_type == "list_debts" and user:
-            from app.models.financial import Liability
-            debts = db.query(Liability).filter(
-                Liability.user_id == user.id,
-                Liability.debt_type != "receivable",
-                Liability.status != "repaid"
-            ).all()
-
-            if not debts:
-                content = (
-                    "📋 **Active Debts & Liabilities**\n\n"
-                    "You have no recorded active debts."
-                )
-            else:
-                total_debt = sum(float(d.principal or 0.0) for d in debts)
-                total_emi = sum(float(d.monthly_emi or 0.0) for d in debts)
-                items_str = "\n".join([
-                    f"• **{d.name}** ({d.counterparty or 'Lender'}): ₹{_format_inr(float(d.principal))} "
-                    f"({float(d.interest_rate or 0.0)}% {d.interest_period or 'annual'}, EMI: ₹{_format_inr(float(d.monthly_emi or 0.0))}/mo)"
-                    for d in debts
-                ])
-                content = (
-                    f"📋 **Active Debts & Liabilities**\n\n"
-                    f"{items_str}\n\n"
-                    f"**Total Outstanding Debt:** ₹{_format_inr(total_debt)}\n"
-                    f"**Total Monthly EMI:** ₹{_format_inr(total_emi)}/mo"
-                )
-
-            return {
-                "content": content,
-                "citations": ["FinPilot Real-Time Debt & Receivables Ledger"],
-                "tool_invocations": [{
-                    "tool": "debts_ledger",
-                    "summary": f"Retrieved {len(debts)} active liability records."
-                }],
-                "pending_action": None,
-                "clarification": None,
-                "status": "success",
-                "provider": "deterministic-ledger"
-            }
-
-        # -------------------------------------------------------------
-        # STEP 9: READ_ANALYSIS: Process through AI Provider with tools & RAG
-        # -------------------------------------------------------------
+        # Direct all user financial questions, inquiries, and write proposals
+        # directly to the LLM with registered core tools. The model decides what
+        # tools to execute, backend handles execution, and returns grounded answers.
         provider = get_ai_provider()
         res = provider.generate_response(
             query=msg_clean,
             chat_history=recent_history,
-            user_context=full_context
+            user_context=full_context,
+            user=user,
+            db=db
         )
+
+        pending_action_data = res.get("pending_action")
+        # Extract pending action if staged during tool calling
+        if not pending_action_data:
+            for inv in res.get("tool_invocations", []):
+                if isinstance(inv, dict) and inv.get("pending_action"):
+                    pending_action_data = inv.get("pending_action")
+                    break
+
+        status_val = res.get("status", "success")
+        if pending_action_data and status_val == "success":
+            status_val = "awaiting_confirmation"
 
         return {
             "content": res.get("content", ""),
             "citations": res.get("citations", []),
             "tool_invocations": res.get("tool_invocations", []),
-            "pending_action": None,
-            "clarification": None,
-            "status": "success",
+            "pending_action": pending_action_data,
+            "clarification": res.get("clarification"),
+            "status": status_val,
             "provider": res.get("provider", "mock"),
             "model": res.get("model", "deterministic-mock")
         }

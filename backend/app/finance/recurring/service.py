@@ -334,6 +334,13 @@ class RecurringTransactionService:
         return item
 
     @classmethod
+    def delete_recurring(cls, user: User, db: Session, item_id: str) -> bool:
+        item = cls.get_by_id(user, db, item_id)
+        db.delete(item)
+        db.commit()
+        return True
+
+    @classmethod
     def get_upcoming_occurrences(
         cls,
         user: User,

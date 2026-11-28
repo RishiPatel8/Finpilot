@@ -1,0 +1,432 @@
+"""
+FinPilot Safe Model Gateway & Rate Limiting Manager
+Handles dynamic model shifting, circuit breaking, exponential backoff,
+and safe multi-provider failover across OpenRouter, Groq, Gemini, and Local Deterministic Engine.
+"""
+
+import time
+import json
+import logging
+from datetime import date
+from typing import Dict, Any, List, Optional, Tuple
+import httpx
+
+from app.core.config import settings
+from app.ai.tools_registry import CORE_TOOLS_JSON_SCHEMA, execute_core_tool
+from app.ai.adapter import (
+    BaseAIProvider,
+    MockAIProvider,
+    KnowledgeRetriever,
+    FINPILOT_SYSTEM_INSTRUCTION
+)
+
+logger = logging.getLogger("finpilot.ai.gateway")
+
+
+class RateLimitManager:
+    """
+    Centralized Rate Limit & Circuit Breaker Manager.
+    Tracks HTTP 429 rate limit responses, token budget exhaustion, and downtime.
+    Ensures immediate failover and model shifting without blocking user requests.
+    """
+    _cooldowns: Dict[str, float] = {}       # "provider:model" -> expire_timestamp
+    _consecutive_429s: Dict[str, int] = {}  # "provider:model" -> count
+
+    @classmethod
+    def get_key(cls, provider: str, model: str) -> str:
+        return f"{provider.lower().strip()}:{model.lower().strip()}"
+
+    @classmethod
+    def mark_rate_limited(cls, provider: str, model: str, base_duration: float = 60.0) -> float:
+        """Mark a provider:model as rate limited with exponential backoff."""
+        key = cls.get_key(provider, model)
+        count = cls._consecutive_429s.get(key, 0) + 1
+        cls._consecutive_429s[key] = count
+        
+        # Exponential backoff capped at 15 minutes
+        duration = min(base_duration * (2 ** (count - 1)), 900.0)
+        cooldown_until = time.time() + duration
+        cls._cooldowns[key] = cooldown_until
+        
+        logger.warning(
+            f"⚠️ [RateLimitManager] Marked '{key}' in cooldown for {duration:.1f}s "
+            f"(consecutive 429s: {count}). Gateway will route traffic away."
+        )
+        return duration
+
+    @classmethod
+    def mark_success(cls, provider: str, model: str):
+        """Reset consecutive errors on successful response."""
+        key = cls.get_key(provider, model)
+        cls._consecutive_429s[key] = 0
+        cls._cooldowns.pop(key, None)
+
+    @classmethod
+    def is_available(cls, provider: str, model: str) -> bool:
+        """Check if provider:model is healthy and outside cooldown."""
+        key = cls.get_key(provider, model)
+        expires_at = cls._cooldowns.get(key, 0.0)
+        now = time.time()
+        if now < expires_at:
+            return False
+        # Cooldown expired
+        if key in cls._cooldowns:
+            cls._cooldowns.pop(key, None)
+        return True
+
+    @classmethod
+    def get_cooldown_remaining(cls, provider: str, model: str) -> float:
+        key = cls.get_key(provider, model)
+        return max(0.0, cls._cooldowns.get(key, 0.0) - time.time())
+
+    @classmethod
+    def get_status_overview(cls) -> Dict[str, Any]:
+        now = time.time()
+        return {
+            key: {
+                "active_cooldown": max(0.0, exp - now),
+                "consecutive_rate_limits": cls._consecutive_429s.get(key, 0)
+            }
+            for key, exp in cls._cooldowns.items()
+            if exp > now
+        }
+
+
+class SafeModelGateway(BaseAIProvider):
+    """
+    Production-grade AI Gateway with Dynamic Model Shifting.
+    Cascade Priority:
+      1. OpenRouter Primary (`openai/gpt-4o-mini`)
+      2. Groq Primary (`openai/gpt-oss-120b`)
+      3. OpenRouter Fallback (`meta-llama/llama-3.3-70b-instruct`)
+      4. Groq Fast (`openai/gpt-oss-20b`)
+      5. OpenRouter Alternative (`deepseek/deepseek-chat`)
+      6. Local Deterministic Planning Engine (100% offline uptime)
+    """
+
+    def __init__(self, timeout_seconds: float = 15.0):
+        self.timeout_seconds = timeout_seconds
+        self.fallback = MockAIProvider()
+
+    def _get_candidate_endpoints(self) -> List[Tuple[str, str, str, Dict[str, str]]]:
+        """
+        Returns an ordered list of (provider, model, url, headers) to try.
+        Only includes providers with configured API keys.
+        """
+        candidates = []
+        openrouter_key = getattr(settings, "OPENROUTER_API_KEY", "").strip()
+        groq_key = getattr(settings, "GROQ_API_KEY", "").strip() or getattr(settings, "LLM_API_KEY", "").strip()
+
+        # 1. OpenRouter (Primary high-performance tool-calling tier)
+        if openrouter_key:
+            or_headers = {
+                "Authorization": f"Bearer {openrouter_key}",
+                "HTTP-Referer": "http://localhost:5173",
+                "X-Title": "FinPilot AI",
+                "Content-Type": "application/json"
+            }
+            or_url = "https://openrouter.ai/api/v1/chat/completions"
+            or_primary = getattr(settings, "OPENROUTER_MODEL", "openai/gpt-4o-mini") or "openai/gpt-4o-mini"
+            or_fallback = getattr(settings, "OPENROUTER_MODEL_FALLBACK", "meta-llama/llama-3.3-70b-instruct") or "meta-llama/llama-3.3-70b-instruct"
+            
+            candidates.append(("openrouter", or_primary, or_url, or_headers))
+            candidates.append(("openrouter", or_fallback, or_url, or_headers))
+            candidates.append(("openrouter", "deepseek/deepseek-chat", or_url, or_headers))
+
+        # 2. Groq (High-speed LPU inference tier)
+        if groq_key:
+            groq_headers = {
+                "Authorization": f"Bearer {groq_key}",
+                "Content-Type": "application/json"
+            }
+            groq_url = "https://api.groq.com/openai/v1/chat/completions"
+            groq_primary = getattr(settings, "LLM_MODEL_MAIN", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
+            groq_fast = getattr(settings, "LLM_MODEL_FAST", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
+            
+            candidates.append(("groq", groq_primary, groq_url, groq_headers))
+            candidates.append(("groq", groq_fast, groq_url, groq_headers))
+
+        return candidates
+
+    def get_status(self) -> Dict[str, Any]:
+        candidates = self._get_candidate_endpoints()
+        cooldowns = RateLimitManager.get_status_overview()
+        active_candidates = [
+            f"{p}:{m}" for p, m, _, _ in candidates
+            if RateLimitManager.is_available(p, m)
+        ]
+        return {
+            "provider": "gateway",
+            "status": "ready" if active_candidates else "fallback_only",
+            "active_models_available": active_candidates,
+            "rate_limited_models": cooldowns,
+            "fallback_engine": "deterministic-mock",
+            "ready": True
+        }
+
+    def generate_response(
+        self,
+        query: str,
+        chat_history: Optional[List[Dict[str, str]]] = None,
+        user_context: Optional[Dict[str, Any]] = None,
+        user: Optional[Any] = None,
+        db: Optional[Any] = None
+    ) -> Dict[str, Any]:
+        try:
+            # 1. Statutory Ground Truth Retrieval (RAG)
+            user_id = user_context.get("user_id") if user_context else None
+            rag_top_k = getattr(settings, "RAG_TOP_K", 4)
+            retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
+
+            sources_text = "\n\n".join([
+                f"[Chunk {i+1}]\n"
+                f"Source: {d.get('source', '')}\n"
+                f"Source Type: {d.get('source_type', 'statute')}\n"
+                f"Financial Year: {d.get('fy', '2025-26')}\n"
+                f"Citation: {d.get('citation', '')}\n"
+                f"Content:\n{d.get('content', '')}"
+                for i, d in enumerate(retrieved_docs)
+            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+
+            statutory_context = (
+                "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
+                f"{sources_text}\n"
+                "=== END STATUTORY GROUND TRUTH ===\n\n"
+                "INSTRUCTIONS:\n"
+                "1. FinPilot is an educational financial intelligence platform, not a SEBI-registered investment advisor.\n"
+                "2. When answering user questions about bank accounts, balances, transactions, debts, tax, or affordability, call the provided tools.\n"
+                "3. Ground all calculations strictly in tool responses or verified context; NEVER invent numbers, rates, or default assumptions.\n"
+                "4. If required user data (such as monthly income or expenses) is missing, ask the user directly to provide it.\n"
+                "5. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
+            )
+
+            # Clean Prompt Architecture: Minimal profile declarations (no raw database dumps)
+            profile_summary = ""
+            if user_context:
+                profile_items = []
+                if user_context.get("monthly_income"):
+                    profile_items.append(f"Declared Monthly Income: ₹{float(user_context['monthly_income']):,.0f}")
+                if user_context.get("monthly_expenses"):
+                    profile_items.append(f"Declared Monthly Living Expenses: ₹{float(user_context['monthly_expenses']):,.0f}")
+
+                # Recurring & Bills Context
+                rec_exp = float(user_context.get("recurring_monthly_expenses", 0.0) or 0.0)
+                rec_inc = float(user_context.get("recurring_monthly_income", 0.0) or 0.0)
+                conf_count = user_context.get("confirmed_recurring_count", 0)
+                det_count = user_context.get("unreviewed_detections_count", 0)
+                if conf_count > 0 or det_count > 0 or rec_exp > 0:
+                    profile_items.append(
+                        f"Recurring Payments Ledger: {conf_count} active confirmed bill(s) totaling ₹{rec_exp:,.0f}/month "
+                        f"(Net Recurring Cash Flow: ₹{rec_inc - rec_exp:,.0f}/mo), {det_count} detected candidates awaiting review in queue"
+                    )
+
+                # Active Screen / Page Context
+                act_page = user_context.get("active_page")
+                if act_page and act_page != "overview":
+                    profile_items.append(f"Active UI Screen: User is currently viewing the '{act_page.replace('_', ' ').title()}' screen")
+
+                if profile_items:
+                    profile_summary = f"[{'; '.join(profile_items)}]\n"
+
+            context_str = (
+                f"{profile_summary}"
+                f"To answer questions regarding bank balances, statement transactions, active debts, or recurring bills, "
+                f"you MUST call the corresponding database tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
+                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, or propose_financial_action)."
+            )
+
+            date_context = (
+                f"\n\nCURRENT DATE GROUNDING:\n"
+                f"Today is {date.today().strftime('%B %d, %Y')} (Current Year: {date.today().year}). "
+                f"Compute all goal horizons and timelines strictly relative to today. For example, a target in 2027 is approximately 12 to 14 months away, NOT 48 months or 4 years.\n"
+            )
+
+            system_instruction = FINPILOT_SYSTEM_INSTRUCTION + date_context + statutory_context
+            messages = [{"role": "system", "content": system_instruction}]
+
+            if chat_history:
+                for turn in chat_history[-6:]:
+                    r = turn.get("role", "user")
+                    c = turn.get("content", "")
+                    if c:
+                        messages.append({"role": r if r in ["user", "assistant", "system"] else "user", "content": c})
+
+            user_msg = f"{context_str}\n\nUser Question: {query}" if context_str else query
+            messages.append({"role": "user", "content": user_msg})
+
+            candidates = self._get_candidate_endpoints()
+            resp_text = None
+            used_provider = "mock"
+            used_model = "deterministic-mock"
+            tool_invocations = []
+            pending_action_data = None
+            last_tool_res = None
+            last_err = None
+
+            # 2. Dynamic Model Shifting Execution Loop
+            for provider, model_name, endpoint_url, headers in candidates:
+                if not RateLimitManager.is_available(provider, model_name):
+                    cooldown = RateLimitManager.get_cooldown_remaining(provider, model_name)
+                    logger.info(f"Skipping {provider}:{model_name} (cooldown: {cooldown:.1f}s remaining)")
+                    continue
+
+                try:
+                    logger.info(f"Routing request to gateway candidate: {provider}:{model_name}")
+                    payload = {
+                        "model": model_name,
+                        "messages": messages,
+                        "temperature": 0.1,
+                        "max_tokens": 1024,
+                        "tools": CORE_TOOLS_JSON_SCHEMA,
+                        "tool_choice": "auto"
+                    }
+
+                    with httpx.Client(timeout=self.timeout_seconds) as client:
+                        r = client.post(endpoint_url, headers=headers, json=payload)
+
+                    if r.status_code == 200:
+                        RateLimitManager.mark_success(provider, model_name)
+                        data = r.json()
+                        choice = data["choices"][0]
+                        msg = choice.get("message", {})
+                        tool_calls = msg.get("tool_calls", [])
+
+                        if tool_calls:
+                            # Execute tools requested by LLM
+                            messages.append(msg)
+                            for tc in tool_calls:
+                                fn_name = tc.get("function", {}).get("name")
+                                try:
+                                    raw_args = json.loads(tc.get("function", {}).get("arguments") or "{}")
+                                except Exception:
+                                    raw_args = {}
+
+                                tool_res = execute_core_tool(fn_name, raw_args, user=user, db=db, user_context=user_context)
+                                last_tool_res = tool_res
+                                if fn_name in ["propose_write", "propose_financial_action"] and tool_res.get("pending_action"):
+                                    pending_action_data = tool_res.get("pending_action")
+
+                                tool_invocations.append({
+                                    "tool": fn_name,
+                                    "summary": f"Executed {fn_name}: {str(tool_res)[:120]}"
+                                })
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": tc.get("id"),
+                                    "name": fn_name,
+                                    "content": json.dumps(tool_res)
+                                })
+
+                            # Follow-up completion with tool results
+                            follow_payload = {
+                                "model": model_name,
+                                "messages": messages,
+                                "temperature": 0.1,
+                                "max_tokens": 1024
+                            }
+                            try:
+                                with httpx.Client(timeout=self.timeout_seconds) as client:
+                                    r2 = client.post(endpoint_url, headers=headers, json=follow_payload)
+                                if r2.status_code == 200:
+                                    resp_text = r2.json()["choices"][0]["message"]["content"]
+                                    used_provider = provider
+                                    used_model = model_name
+                                    break
+                            except Exception as ex2:
+                                logger.warning(f"Follow-up request failed on {provider}:{model_name}: {ex2}")
+
+                            if tool_invocations:
+                                used_provider = provider
+                                used_model = model_name
+                                if pending_action_data:
+                                    resp_text = "I have staged this action for your review and explicit confirmation."
+                                elif last_tool_res and last_tool_res.get("status") == "validation_failed":
+                                    resp_text = f"⚠️ **Action Pre-Check Failed**\n\n{last_tool_res.get('message')}"
+                                elif last_tool_res and last_tool_res.get("message"):
+                                    resp_text = last_tool_res.get("message")
+                                else:
+                                    last_tool = tool_invocations[-1]
+                                    resp_text = f"Executed {last_tool.get('tool')}. Please review the verified details above."
+                                break
+                        else:
+                            resp_text = msg.get("content")
+                            used_provider = provider
+                            used_model = model_name
+                            break
+
+                    elif r.status_code == 429:
+                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=60.0)
+                        logger.warning(f"429 Rate Limit on {provider}:{model_name}. Shifting to next candidate...")
+                        last_err = Exception(f"Rate limit on {provider}:{model_name}")
+                        continue
+                    elif r.status_code in [400, 404, 500, 502, 503, 504]:
+                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=30.0)
+                        logger.warning(f"HTTP {r.status_code} on {provider}:{model_name}: {r.text[:120]}. Shifting model...")
+                        last_err = Exception(f"HTTP {r.status_code} on {provider}:{model_name}")
+                        continue
+                    else:
+                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=30.0)
+                        last_err = Exception(f"HTTP {r.status_code} on {provider}:{model_name}")
+                        continue
+
+                except Exception as ex:
+                    RateLimitManager.mark_rate_limited(provider, model_name, base_duration=30.0)
+                    logger.warning(f"Invocation exception on {provider}:{model_name} ({ex}). Shifting model...")
+                    last_err = ex
+                    continue
+
+            # 3. If all external providers were exhausted, fallback to Deterministic Engine
+            if not resp_text:
+                logger.warning(f"All cloud providers in SafeModelGateway exhausted ({last_err}). Falling back to deterministic engine.")
+                fallback_res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+                fallback_res["provider"] = "mock"
+                fallback_res["model"] = "deterministic-mock"
+                if fallback_res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
+                    fallback_res["status"] = "fallback_mock"
+                fallback_res["fallback_reason"] = str(last_err) if last_err else "All cloud endpoints rate limited or unavailable"
+                return fallback_res
+
+            # 4. Format & Prepend Action Proposal Preview if staged
+            final_answer = resp_text.strip()
+            if pending_action_data and pending_action_data.get("preview"):
+                prev = pending_action_data.get("preview", {})
+                items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
+                action_type = pending_action_data.get("action_type", "action")
+                review_block = (
+                    f"### Action Proposal: {prev.get('title', action_type)}\n\n"
+                    f"{prev.get('summary', '')}\n\n"
+                    f"**Review Details**:\n"
+                    f"{items_str}\n\n"
+                    f"> [!IMPORTANT]\n"
+                    f"> {prev.get('disclaimer', '')}\n\n"
+                    f"**Would you like me to confirm and execute this change, or cancel?**"
+                )
+                if "Action Proposal:" not in final_answer:
+                    final_answer = f"{review_block}\n\n{final_answer}"
+
+            # 5. Extract Citations
+            citations = []
+            if retrieved_docs:
+                citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
+            else:
+                citations = ["FinPilot Verified Financial Records"]
+
+            return {
+                "content": final_answer,
+                "citations": citations,
+                "tool_invocations": tool_invocations,
+                "pending_action": pending_action_data,
+                "provider": used_provider,
+                "model": used_model,
+                "status": "awaiting_confirmation" if pending_action_data else "success"
+            }
+
+        except Exception as e:
+            logger.warning(f"Gateway global exception ({e}), falling back to deterministic planning engine.")
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+            res["provider"] = "mock"
+            res["model"] = "deterministic-mock"
+            if res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
+                res["status"] = "fallback_mock"
+            res["fallback_reason"] = str(e)
+            return res

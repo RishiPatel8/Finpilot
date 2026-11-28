@@ -21,6 +21,8 @@ from app.core.config import settings
 def default_sandbox_provider(monkeypatch):
     """Ensures test suite defaults to deterministic sandbox provider unless explicitly tested otherwise."""
     monkeypatch.setattr(settings, "BANK_PROVIDER", "sandbox")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "ENV", "test")
 
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
 

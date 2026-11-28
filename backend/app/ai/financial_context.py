@@ -83,6 +83,10 @@ class FinancialContextService:
         intelligence_data = cls._get_intelligence_context(user, db)
         context.update(intelligence_data)
 
+        # 8B. Bank Statement Intelligence & Uploaded Batches
+        statement_data = cls._get_statement_context(user, db)
+        context.update(statement_data)
+
         # 9. Page & Interaction Context
         if page_context:
             context["active_page"] = page_context.get("page", "overview")
@@ -520,5 +524,52 @@ class FinancialContextService:
             data["projected_ending_balance"] = float(forecast.projected_ending_cash) if forecast.projected_ending_cash is not None else 0.0
         except Exception as e:
             logger.warning(f"Error reading intelligence context: {e}")
+
+        return data
+
+    @classmethod
+    def _get_statement_context(cls, user: User, db: Session) -> Dict[str, Any]:
+        """Gathers verified statement import batches, coverage, and bank summaries."""
+        data: Dict[str, Any] = {
+            "statement_batches": [],
+            "statement_summary": "No bank statements uploaded yet."
+        }
+        try:
+            from app.models.financial import StatementImportBatch
+            batches = db.query(StatementImportBatch).filter(
+                StatementImportBatch.user_id == user.id
+            ).order_by(StatementImportBatch.created_at.desc()).all()
+
+            if not batches:
+                return data
+
+            batch_summaries = []
+            for b in batches:
+                bal_float = float(b.closing_balance) if b.closing_balance is not None else None
+                b_info = {
+                    "id": b.id,
+                    "bank_name": b.bank_name,
+                    "account_masked": b.account_number_masked,
+                    "filename": b.filename,
+                    "file_format": b.file_format,
+                    "total_transactions": b.total_rows,
+                    "start_date": str(b.start_date) if b.start_date else None,
+                    "end_date": str(b.end_date) if b.end_date else None,
+                    "total_credits": float(b.total_credits or 0.0),
+                    "total_debits": float(b.total_debits or 0.0),
+                    "closing_balance": bal_float,
+                    "uploaded_at": b.created_at.isoformat() if b.created_at else None
+                }
+                data["statement_batches"].append(b_info)
+                bal_str = f"₹{bal_float:,.2f}" if bal_float is not None else "N/A"
+                batch_summaries.append(
+                    f"{b.bank_name} ({b.account_number_masked}): Closing Balance {bal_str}, "
+                    f"Total Inflows: ₹{float(b.total_credits or 0.0):,.2f}, Total Outflows: ₹{float(b.total_debits or 0.0):,.2f}, "
+                    f"Transactions: {b.total_rows} ({b.start_date} to {b.end_date})"
+                )
+
+            data["statement_summary"] = " | ".join(batch_summaries)
+        except Exception as e:
+            logger.warning(f"Error reading statement context: {e}")
 
         return data
