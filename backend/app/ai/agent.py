@@ -229,7 +229,7 @@ class FinancialAgent:
                 is_prior_action_proposal = ("Action Proposal:" in last_asst_content or "confirm and execute this change" in last_asst_content)
 
                 informal_affirmations = ["ok", "okay", "sure", "yep", "yeah"]
-                if is_prior_action_proposal and any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
+                if (not recent_history or is_prior_action_proposal) and any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
                     return {
                         "content": (
                             "⚠️ **Button Confirmation Required**\n\n"

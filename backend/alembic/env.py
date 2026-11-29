@@ -21,7 +21,15 @@ target_metadata = Base.metadata
 
 
 def get_url():
-    return settings.DATABASE_URL
+    url = settings.DATABASE_URL
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql+psycopg://", 1)
+    elif url.startswith("postgresql://") and "+psycopg" not in url:
+        url = url.replace("postgresql://", "postgresql+psycopg://", 1)
+    if "neon.tech" in url and "sslmode=" not in url:
+        delimiter = "&" if "?" in url else "?"
+        url = f"{url}{delimiter}sslmode=require"
+    return url
 
 
 def run_migrations_offline() -> None:

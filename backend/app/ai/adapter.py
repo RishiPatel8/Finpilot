@@ -1013,10 +1013,14 @@ class MockAIProvider(BaseAIProvider):
                 "tool": "get_recurring_commitments",
                 "summary": f"Retrieved {conf_count} confirmed bills (₹{m_exp:,.0f}/mo), {det_count} detected in review queue, net cash flow ₹{net_cf:,.0f}/mo."
             })
+            tool_results.append({
+                "tool": "get_upcoming_obligations",
+                "summary": f"Calculated forward commitments: {len(upcoming_items)} upcoming obligations."
+            })
             citations.append("FinPilot Authoritative Recurring Ledger")
 
             content = (
-                f"### Recurring Transactions & Bills Overview\n\n"
+                f"### Upcoming Obligations & Recurring Commitments\n\n"
                 f"- **Monthly Fixed Expenses**: **₹{m_exp:,.0f} / month** ({conf_count} active confirmed bill(s))\n"
                 f"- **Monthly Fixed Income**: ₹{m_inc:,.0f} / month\n"
                 f"- **Net Recurring Cash Flow**: **₹{net_cf:,.0f} / month**\n"
