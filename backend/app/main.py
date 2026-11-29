@@ -89,9 +89,13 @@ try:
                 ("batch_id", "VARCHAR(36)"),
                 ("account_mask", "VARCHAR(30)"),
                 ("raw_type", "VARCHAR(30)"),
+                ("counterparty_raw", "VARCHAR(255)"),
+                ("counterparty_norm", "VARCHAR(255)"),
+                ("stmt_seq", "INTEGER"),
             ]
             for col_name, col_type in pg_txn_cols:
                 conn.exec_driver_sql(f"ALTER TABLE transactions ADD COLUMN IF NOT EXISTS {col_name} {col_type};")
+            conn.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_transactions_counterparty_norm ON transactions (counterparty_norm);")
 
             pg_liab_cols = [
                 ("debt_type", "VARCHAR(32) DEFAULT 'payable'"),

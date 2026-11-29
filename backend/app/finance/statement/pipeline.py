@@ -340,8 +340,26 @@ class StatementPipeline:
 
             dates_list.append(parsed_date)
 
-            desc = item.get("description") or "Bank Statement Transaction"
+            desc = (item.get("description") or "Bank Statement Transaction")[:255]
             cp_raw, cp_norm = extract_counterparty(desc)
+            if cp_raw:
+                cp_raw = str(cp_raw)[:255]
+            if cp_norm:
+                cp_norm = str(cp_norm)[:255]
+
+            ref_no = item.get("reference_number")
+            if ref_no:
+                ref_no = str(ref_no)[:128]
+
+            acc_mask_val = metadata.get("account_number_masked")
+            if acc_mask_val:
+                acc_mask_val = str(acc_mask_val)[:30]
+
+            raw_t_val = item.get("raw_type")
+            if raw_t_val:
+                raw_t_val = str(raw_t_val)[:30]
+
+            source_file_val = (filename or "statement")[:255]
 
             txn = Transaction(
                 user_id=user.id,
@@ -349,18 +367,18 @@ class StatementPipeline:
                 value_date=parsed_val_date,
                 amount=amount_dec,
                 type=t_type,
-                category=item.get("category") or "Uncategorized",
+                category=(item.get("category") or "Uncategorized")[:100],
                 description=desc,
                 source="bank_statement",
                 is_internal_transfer=is_internal,
                 is_recurring=False,
-                reference_number=item.get("reference_number"),
+                reference_number=ref_no,
                 balance_after=bal_after,
-                source_file=filename,
+                source_file=source_file_val,
                 source_row=item.get("source_row"),
                 batch_id=batch_id,
-                account_mask=metadata.get("account_number_masked"),
-                raw_type=item.get("raw_type"),
+                account_mask=acc_mask_val,
+                raw_type=raw_t_val,
                 counterparty_raw=cp_raw,
                 counterparty_norm=cp_norm,
                 stmt_seq=seq_idx
@@ -379,12 +397,19 @@ class StatementPipeline:
         end_date = max(dates_list) if dates_list else None
 
         # 1. Create StatementImportBatch record
-        closing_bal = Decimal(str(metadata.get("closing_balance"))) if metadata.get("closing_balance") is not None else None
+        closing_bal = None
+        raw_cb = metadata.get("closing_balance")
+        if raw_cb is not None and str(raw_cb).strip() not in ("", "None", "null", "nan"):
+            try:
+                closing_bal = Decimal(str(raw_cb).replace(",", "").strip())
+            except Exception:
+                closing_bal = None
+
         batch = StatementImportBatch(
             id=batch_id,
             user_id=user.id,
-            filename=filename,
-            file_format=file_format,
+            filename=(filename or "statement")[:255],
+            file_format=(file_format or "csv")[:20],
             total_rows=len(transactions_data),
             imported_rows=len(created_txns),
             duplicate_rows=len(transactions_data) - len(created_txns),
@@ -393,8 +418,8 @@ class StatementPipeline:
             end_date=end_date,
             total_credits=total_cr,
             total_debits=total_dr,
-            account_number_masked=metadata.get("account_number_masked"),
-            bank_name=metadata.get("bank_name"),
+            account_number_masked=str(metadata.get("account_number_masked") or "")[:50] or None,
+            bank_name=str(metadata.get("bank_name") or "")[:100] or None,
             closing_balance=closing_bal,
             created_at=datetime.now(timezone.utc)
         )
@@ -402,14 +427,19 @@ class StatementPipeline:
 
         # 2. Reconcile or create BankAccount
         if closing_bal is not None:
-            bank_name = metadata.get("bank_name") or "Primary Bank"
-            acc_mask = metadata.get("account_number_masked") or "XXXX-XXXX-XXXX"
+            bank_name = str(metadata.get("bank_name") or "Primary Bank")[:100]
+            acc_mask = str(metadata.get("account_number_masked") or "XXXX-XXXX-XXXX")[:50]
 
             # Check if matching bank account exists
             existing_acc = db.query(BankAccount).filter(
                 BankAccount.user_id == user.id,
                 BankAccount.account_number_masked == acc_mask
             ).first()
+
+            clean_bank_prefix = "".join(c for c in bank_name if c.isalnum()).upper()[:4]
+            if not clean_bank_prefix:
+                clean_bank_prefix = "BANK"
+            generated_ifsc = f"{clean_bank_prefix.ljust(4, 'X')}0001234"[:20]
 
             if existing_acc:
                 existing_acc.current_balance = closing_bal
@@ -423,7 +453,7 @@ class StatementPipeline:
                     institution_name=bank_name,
                     account_number_masked=acc_mask,
                     account_type="savings",
-                    ifsc_code=f"{bank_name[:4].upper()}0001234",
+                    ifsc_code=generated_ifsc,
                     currency="INR",
                     current_balance=closing_bal,
                     balance_type="statement_reported",
@@ -448,7 +478,16 @@ class StatementPipeline:
         profile.monthly_expenses = observed_monthly_exp.quantize(Decimal("1.00"))
 
         # Commit everything atomically
-        db.commit()
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.error(f"Database commit failed during statement import: {exc}", exc_info=True)
+            return {
+                "success": False,
+                "message": f"Failed to persist statement records: {str(exc)}",
+                "imported_count": 0
+            }
 
         # 4. Trigger Recurring Transaction Detection & persist confirmed patterns
         try:
