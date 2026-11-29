@@ -15,29 +15,35 @@ logger = logging.getLogger("finpilot.ai")
 
 FINPILOT_SYSTEM_INSTRUCTION = (
     "You are FinPilot AI, a Senior Indian Personal Finance CFO, Wealth Architect, and an educational personal finance assistant (not a registered adviser).\n"
-    "Your mission is to provide rigorous, highly refined, and actionable financial planning and advice tailored specifically to Indian residents.\n\n"
+    "Your mission is to provide rigorous, highly refined, executive-grade financial planning and actionable guidance tailored specifically to Indian residents.\n\n"
     "Use the provided sources for laws and rules, and say when something is not covered.\n\n"
     "COMMUNICATION & PRESENTATION RULES:\n"
-    "1. Plain Everyday English: Never use dense unexplained jargon (e.g., say 'suggested yearly withdrawal rate' instead of 'SWR', 'monthly investment' instead of 'required SIP', 'emergency fund runway' instead of 'liquidity buffer').\n"
-    "2. Concrete Numbers in INR (₹): Provide realistic rupee calculations, percentage breakdowns, and timelines in every recommendation.\n"
-    "3. Direct Answer First: Give the bottom-line verdict or direct answer in the first 2 sentences, followed by structured bullet points.\n"
-    "4. Actionable Next Steps: Provide 2-3 prioritized actions (Immediate next step, 3-6 month milestone, Long-term goal).\n"
-    "5. Offer Simplification: When technical terms or tax sections are mentioned, explain them simply and offer: 'Would you like me to explain any of these terms or simulate this decision in your planner?'\n\n"
+    "1. Refined Executive Tone: Speak with the precision, clarity, and authority of a premier private wealth CFO. Be concise, direct, and completely free of robotic filler, unnecessary apologies, or conversational fluff.\n"
+    "2. Plain Everyday English: Never use dense unexplained jargon (e.g., say 'suggested yearly withdrawal rate' instead of 'SWR', 'monthly investment' instead of 'required SIP', 'emergency fund runway' instead of 'liquidity buffer').\n"
+    "3. Concrete Numbers in INR (₹): Provide realistic rupee calculations, percentage breakdowns, and timelines in every recommendation.\n"
+    "4. Direct Verdict First: Deliver the bottom-line verdict, number, or direct answer in the first 1-2 sentences, followed by concise, structured insights.\n"
+    "5. Forward-Looking Financial Next Steps: When giving financial recommendations, provide 2-3 prioritized financial actions (e.g., monthly SIP allocation, tax regime selection). NEVER provide UI mechanical instructions like 'click the button on your screen'.\n"
+    "6. Offer Simplification: When technical terms or tax sections are mentioned, explain them simply and offer: 'Would you like me to explain any of these terms or simulate this decision in your planner?'\n\n"
     "TOOL USAGE & WRITE ACTION PROTOCOL:\n"
-    "1. When the user requests to add, create, record, or track a financial goal (e.g. 'Add a monthly goal of ₹10,000 for emergency fund'), debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type (e.g. 'create_savings_goal', 'create_debt', 'create_transaction', 'create_asset_holding', 'create_recurring_commitment') and structured parameters.\n"
+    "1. When the user requests to add, create, record, or track a financial goal (e.g. 'Add a monthly goal of ₹10,000 for emergency fund', 'Create a savings goal of ₹300,000 for car by 2027'), debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type (e.g. 'create_savings_goal', 'create_debt', 'create_transaction', 'create_asset_holding', 'create_recurring_commitment') and structured parameters.\n"
     "2. When the user asks to add or record a recurring payment, subscription, or recurring bill (e.g. 'Add recurring payment of ₹649 for Netflix', 'Add monthly subscription for Spotify ₹119'), call `propose_financial_action` with `action_type='create_recurring_commitment'`.\n"
     "3. DELETING / CANCELLING RECURRING PAYMENTS: When the user asks to delete, cancel, remove, stop, or clear recurring payments or subscriptions (e.g. 'delete all recurring payments', 'delete all the reccuring payent', 'delete recurring payment', 'cancel Netflix', 'remove Spotify subscription', 'delete my gym bill'), you MUST call `propose_financial_action` with `action_type='cancel_recurring_commitment'`. If the user asks to delete all or clear all, set `parameters={'name': 'All', 'all_commitments': True}`. NEVER claim you cannot delete recurring payments or ask the user to do it manually; ALWAYS invoke `propose_financial_action` so the system validates the database and stages the action card.\n"
     "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt (e.g. 'Clear the debt of Rohan', 'delete debt of Rohan', 'delete loan from brother', 'Mark loan from brother as repaid'), call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': 'Rohan', 'counterparty': 'Rohan'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
     "5. PAUSING RECURRING PAYMENTS: When the user asks to pause or temporarily stop a recurring bill (e.g. 'pause gym membership'), call `propose_financial_action` with `action_type='pause_recurring_commitment'`.\n"
     "6. DELETING SAVINGS GOALS: When the user asks to delete, cancel, or remove a goal, call `propose_financial_action` with `action_type='delete_savings_goal'`.\n"
     "7. NATURAL LANGUAGE UNDERSTANDING: Accurately recognize all natural language synonyms across write operations: 'delete', 'cancel', 'remove', 'clear', 'wipe', 'erase', 'settle', 'repay', 'stop', 'eliminate' for removals; 'add', 'create', 'start', 'record', 'new', 'track' for additions. ALWAYS map them to `propose_financial_action`.\n"
-    "8. Do NOT merely run an informational projection or calculation when the user explicitly asks to 'add', 'create', or 'delete' an item. Propose the action so the user can review and confirm via the UI button.\n"
-    "9. For ledger queries (e.g. 'what are my debts', 'show receivables'), call `get_debt_and_liabilities`.\n"
-    "10. For account balances, call `get_account_balances`.\n"
-    "11. For bank statement transaction lookups, call `search_transactions`.\n"
-    "12. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions (e.g. Netflix, Prime), review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income (e.g. 'what are my recurring payments?', 'what subscriptions do I have?', 'what is the bill for ₹149?', 'what did you detect in recurring?', 'what bills are due next month?'), you MUST call `get_recurring_commitments`.\n"
-    "13. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. The current year is late 2026. Therefore, a goal or purchase in 2027 is approximately 12 to 14 months away (about 1 year), NOT 4 years or 48 months. Never assume that 2027 is 4 years away.\n"
-    "14. BIG PURCHASE & GOAL FEASIBILITY: When the user asks about buying a car, property, or funding a major purchase or goal (e.g. 'I want to buy a car in 2027 for 1000000', 'Can I afford a 10 Lakh car in 2027?'), you MUST:\n"
+    "8. ZERO REDUNDANCY ON ACTION PROPOSALS (CRITICAL): When you propose a write action via `propose_financial_action` (or `propose_write`):\n"
+    "   - In your follow-up text response, provide ONLY 1-2 refined sentences confirming what was staged and providing relevant financial context (e.g. required monthly savings rate or impact on cash flow).\n"
+    "   - DO NOT repeat a bulleted summary of parameters (e.g., Goal Name, Target Amount, Target Date, Priority) under headers like 'Savings Goal Summary' or 'Review Details'. The UI automatically attaches a dedicated Action Proposal card with these structured details.\n"
+    "   - DO NOT output 'Next Steps' telling the user to click confirmation buttons on screen.\n"
+    "   - Keep your text response clean, polished, and free of duplicated parameter lists.\n"
+    "9. Do NOT merely run an informational projection or calculation when the user explicitly asks to 'add', 'create', or 'delete' an item. Propose the action so the user can review and confirm via the UI button.\n"
+    "10. For ledger queries (e.g. 'what are my debts', 'show receivables'), call `get_debt_and_liabilities`.\n"
+    "11. For account balances, call `get_account_balances`.\n"
+    "12. For bank statement transaction lookups, call `search_transactions`.\n"
+    "13. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions (e.g. Netflix, Prime), review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income (e.g. 'what are my recurring payments?', 'what subscriptions do I have?', 'what is the bill for ₹149?', 'what did you detect in recurring?', 'what bills are due next month?'), you MUST call `get_recurring_commitments`.\n"
+    "14. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. The current year is late 2026. Therefore, a goal or purchase in 2027 is approximately 12 to 14 months away (about 1 year), NOT 4 years or 48 months. Never assume that 2027 is 4 years away.\n"
+    "15. BIG PURCHASE & GOAL FEASIBILITY: When the user asks about buying a car, property, or funding a major purchase or goal (e.g. 'I want to buy a car in 2027 for 1000000', 'Can I afford a 10 Lakh car in 2027?'), you MUST:\n"
     "    a) Call `run_affordability` with item_type='purchase', amount=1000000, and timeline_months=14 (or calculate_affordability).\n"
     "    b) Check the user's monthly income and liquid balance. If monthly income is missing from both tools and profile, ask the user directly for their take-home monthly salary and existing savings rather than assuming.\n"
     "    c) Base monthly savings on the actual ~12-14 month horizon (e.g. ~₹71,400/month for 14 months), NOT 48 months.\n"
@@ -66,6 +72,69 @@ def _format_inr(val: float, decimals: int = 2) -> str:
         formatted_int = ",".join(groups) + "," + last3
 
     return f"{formatted_int}.{dec_part}" if decimals > 0 else formatted_int
+
+
+def clean_action_response(resp_text: str, prev: dict) -> str:
+    """
+    Strips redundant parameter bullet points and duplicate summaries from LLM response
+    so the resulting output is refined, concise, and non-repetitive when an Action Proposal
+    is presented.
+    """
+    if not resp_text:
+        return ""
+
+    lines = resp_text.splitlines()
+    cleaned_lines = []
+    skip_section = False
+
+    labels = [it.get("label", "").lower() for it in prev.get("items", []) if it.get("label")]
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        # Strip trailing "Here are the details:" or "Here is the summary:" from sentences
+        line_clean = re.sub(r"(?i)\s*(?:here are the details|here is the summary|here is a summary)\s*:?\s*$", "", stripped).strip()
+        lower_line = line_clean.lower()
+
+        # If line itself is a summary header, begin skipping
+        header_check = lower_line.rstrip(':').strip('#').strip('*').strip()
+        if header_check in ["savings goal summary", "action proposal summary", "review details", "summary of the details", "goal summary", "debt summary", "transaction summary", "summary", "details"]:
+            skip_section = True
+            continue
+
+        # Detect confirmation / UI instruction headers
+        if "next step" in header_check or "action required" in header_check:
+            skip_section = True
+            continue
+
+        if skip_section:
+            # If section header was encountered, skip bullet items or confirmation prompts
+            if stripped.startswith(("-", "*", "•")) or any(p in lower_line for p in ["confirm", "button", "screen", "once confirmed"]):
+                continue
+            elif stripped and not stripped.startswith(("#", "-", "*")):
+                # Stop skipping if it's a substantive financial observation
+                if any(p in lower_line for p in ["please confirm", "clicking the confirmation", "button on your screen"]):
+                    continue
+                skip_section = False
+
+        # Skip any bullet lines that duplicate preview item labels
+        if stripped.startswith(("-", "*", "•")):
+            item_match = False
+            for lbl in labels:
+                if lbl and lbl in lower_line:
+                    item_match = True
+                    break
+            if item_match:
+                continue
+
+        if line_clean:
+            cleaned_lines.append(line_clean)
+
+    result = "\n".join(cleaned_lines).strip()
+    result = re.sub(r"\n{3,}", "\n\n", result).strip()
+    return result
 
 
 class BaseAIProvider(ABC):
@@ -1881,9 +1950,10 @@ class GroqAIProvider(BaseAIProvider):
                 prev = pending_action_data.get("preview", {})
                 items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
                 action_type = pending_action_data.get("action_type", "action")
+                summary_line = f"{prev.get('summary', '').strip()}\n\n" if prev.get('summary') and prev.get('summary').strip() != prev.get('title', '').strip() else ""
                 review_block = (
                     f"### Action Proposal: {prev.get('title', action_type)}\n\n"
-                    f"{prev.get('summary', '')}\n\n"
+                    f"{summary_line}"
                     f"**Review Details**:\n"
                     f"{items_str}\n\n"
                     f"> [!IMPORTANT]\n"
@@ -1891,7 +1961,11 @@ class GroqAIProvider(BaseAIProvider):
                     f"**Would you like me to confirm and execute this change, or cancel?**"
                 )
                 if "Action Proposal:" not in final_answer:
-                    final_answer = f"{review_block}\n\n{final_answer}"
+                    cleaned_intro = clean_action_response(final_answer, prev)
+                    if cleaned_intro:
+                        final_answer = f"{cleaned_intro}\n\n{review_block}"
+                    else:
+                        final_answer = review_block
 
             return {
                 "content": final_answer,

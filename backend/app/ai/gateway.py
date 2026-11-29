@@ -7,6 +7,7 @@ and safe multi-provider failover across OpenRouter, Groq, Gemini, and Local Dete
 import time
 import json
 import logging
+import re
 from datetime import date
 from typing import Dict, Any, List, Optional, Tuple
 import httpx
@@ -17,7 +18,8 @@ from app.ai.adapter import (
     BaseAIProvider,
     MockAIProvider,
     KnowledgeRetriever,
-    FINPILOT_SYSTEM_INSTRUCTION
+    FINPILOT_SYSTEM_INSTRUCTION,
+    clean_action_response
 )
 
 logger = logging.getLogger("finpilot.ai.gateway")
@@ -402,15 +404,16 @@ class SafeModelGateway(BaseAIProvider):
                 fallback_res["fallback_reason"] = str(last_err) if last_err else "All cloud endpoints rate limited or unavailable"
                 return fallback_res
 
-            # 4. Format & Prepend Action Proposal Preview if staged
+            # 4. Format Action Proposal Preview if staged (refined non-redundant integration)
             final_answer = resp_text.strip()
             if pending_action_data and pending_action_data.get("preview"):
                 prev = pending_action_data.get("preview", {})
                 items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
                 action_type = pending_action_data.get("action_type", "action")
+                summary_line = f"{prev.get('summary', '').strip()}\n\n" if prev.get('summary') and prev.get('summary').strip() != prev.get('title', '').strip() else ""
                 review_block = (
                     f"### Action Proposal: {prev.get('title', action_type)}\n\n"
-                    f"{prev.get('summary', '')}\n\n"
+                    f"{summary_line}"
                     f"**Review Details**:\n"
                     f"{items_str}\n\n"
                     f"> [!IMPORTANT]\n"
@@ -418,7 +421,11 @@ class SafeModelGateway(BaseAIProvider):
                     f"**Would you like me to confirm and execute this change, or cancel?**"
                 )
                 if "Action Proposal:" not in final_answer:
-                    final_answer = f"{review_block}\n\n{final_answer}"
+                    cleaned_intro = clean_action_response(final_answer, prev)
+                    if cleaned_intro:
+                        final_answer = f"{cleaned_intro}\n\n{review_block}"
+                    else:
+                        final_answer = review_block
 
             # 5. Extract Citations
             citations = []

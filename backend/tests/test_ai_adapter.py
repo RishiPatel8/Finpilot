@@ -89,6 +89,11 @@ def test_gemini_provider_mocked_success(monkeypatch):
     
     import google.genai
     monkeypatch.setattr(google.genai, "Client", lambda **kwargs: mock_client)
+    monkeypatch.setattr(
+        KnowledgeRetriever,
+        "search",
+        lambda query, **kwargs: [{"title": "Income Tax Act Section 115BAC", "content": "Standard deduction of ₹75,000", "citation": "Finance Act 2024", "url": "https://incometax.gov.in"}]
+    )
 
     res = provider.generate_response("What is the standard deduction in AY 2025-26?")
     assert "₹75,000" in res["content"]
@@ -153,4 +158,85 @@ def test_groq_provider_explicit_configuration(monkeypatch):
     provider = get_ai_provider()
     assert isinstance(provider, GroqAIProvider)
     assert provider.api_key == "mock_groq_key_12345"
+
+
+def test_clean_action_response_strips_duplicate_summary_and_ui_instructions():
+    from app.ai.adapter import clean_action_response
+
+    raw_llm_text = (
+        "I've set up a savings goal for your car purchase down payment of ₹3,00,000 by December 31, 2027. Here are the details:\n\n"
+        "Savings Goal Summary:\n"
+        "- Goal Name: Car Purchase Down Payment\n"
+        "- Target Amount: ₹3,00,000\n"
+        "- Target Completion Date: December 31, 2027\n"
+        "- Priority: Medium\n\n"
+        "Next Steps:\n"
+        "- Please confirm the creation of this savings goal by clicking the confirmation button on your screen.\n"
+        "- Once confirmed, you can start tracking your progress towards this goal."
+    )
+
+    preview = {
+        "title": "Create a tracked financial savings goal of ₹300,000 by 2027-12-31.",
+        "summary": "Create a tracked financial savings goal of ₹300,000 by 2027-12-31.",
+        "items": [
+            {"label": "Goal Name", "value": "Car Purchase Down Payment"},
+            {"label": "Target Amount", "value": "₹300,000"},
+            {"label": "Target Completion Date", "value": "2027-12-31"},
+            {"label": "Priority", "value": "Medium"}
+        ]
+    }
+
+    cleaned = clean_action_response(raw_llm_text, preview)
+
+    # Should retain the refined conversational statement
+    assert "I've set up a savings goal for your car purchase down payment of ₹3,00,000 by December 31, 2027" in cleaned
+    # Must remove the repetitive summary and bullet points
+    assert "Savings Goal Summary" not in cleaned
+    assert "- Goal Name" not in cleaned
+    assert "- Target Amount" not in cleaned
+    assert "- Target Completion Date" not in cleaned
+    assert "clicking the confirmation button" not in cleaned
+
+
+def test_action_proposal_review_block_structure():
+    from app.ai.adapter import clean_action_response
+
+    raw_llm_text = "I have staged your savings goal for ₹3,00,000 targeting December 31, 2027. Allocating ₹23,000/month will keep you on track."
+    preview = {
+        "title": "Create a tracked financial savings goal of ₹300,000 by 2027-12-31.",
+        "summary": "Create a tracked financial savings goal of ₹300,000 by 2027-12-31.",
+        "disclaimer": "This will record a financial record in your FinPilot account.",
+        "items": [
+            {"label": "Goal Name", "value": "Car Purchase Down Payment"},
+            {"label": "Target Amount", "value": "₹300,000"},
+            {"label": "Target Completion Date", "value": "2027-12-31"},
+            {"label": "Priority", "value": "Medium"}
+        ]
+    }
+
+    items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in preview.get("items", [])])
+    summary_line = f"{preview.get('summary', '').strip()}\n\n" if preview.get('summary') and preview.get('summary').strip() != preview.get('title', '').strip() else ""
+    review_block = (
+        f"### Action Proposal: {preview.get('title', 'action')}\n\n"
+        f"{summary_line}"
+        f"**Review Details**:\n"
+        f"{items_str}\n\n"
+        f"> [!IMPORTANT]\n"
+        f"> {preview.get('disclaimer', '')}\n\n"
+        f"**Would you like me to confirm and execute this change, or cancel?**"
+    )
+
+    cleaned_intro = clean_action_response(raw_llm_text, preview)
+    final_answer = f"{cleaned_intro}\n\n{review_block}"
+
+    # Intro precedes the Action Proposal
+    assert final_answer.startswith("I have staged your savings goal")
+    assert "### Action Proposal:" in final_answer
+    assert "**Review Details**:" in final_answer
+    assert "- **Goal Name**: Car Purchase Down Payment" in final_answer
+    assert "Would you like me to confirm and execute this change, or cancel?" in final_answer
+    # No duplicate title line
+    assert final_answer.count("Create a tracked financial savings goal of ₹300,000 by 2027-12-31.") == 1
+
+
 
