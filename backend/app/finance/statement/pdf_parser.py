@@ -189,6 +189,15 @@ def _parse_multiline_sbi_format(
       * 3-token: [Debit] [Credit] [Balance]
     """
     date_regex = re.compile(r"^(\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4})(?:\s+(\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}))?(?:\s+(.*))?$")
+    time_prefix_regex = re.compile(r"^\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}\s+\d{1,2}:\d{2}(?::\d{2})?")
+
+    def match_txn_date(line_str: str):
+        c = line_str.strip()
+        # If the line starts with a date followed immediately by a time (e.g. DD/MM/YYYY HH:MM:SS),
+        # this is a wrapped transaction execution timestamp in narration, NOT a transaction start row.
+        if time_prefix_regex.match(c):
+            return None
+        return date_regex.match(c)
     
     # 4-token / 3-token row e.g. '- 625.00 - 526.33' or '1234 1,500.00 - 45,000.00'
     amt_4token_regex = re.compile(r"^\s*(?:([0-9Xx\*\-]+|\-)\s+)?(?:([\d,]+\.\d{2}|\-)\s+)(?:([\d,]+\.\d{2}|\-)\s+)([\d,]+\.\d{2})(?:\s*(?:CR|DR|Cr|Dr))?\s*$")
@@ -223,7 +232,7 @@ def _parse_multiline_sbi_format(
             i += 1
             continue
 
-        m = date_regex.match(line)
+        m = match_txn_date(line)
         if m:
             t_date_str = m.group(1)
             v_date_str = m.group(2) or t_date_str
@@ -382,7 +391,7 @@ def _parse_multiline_sbi_format(
                     break
 
                 # If reached next transaction date without finding amount row, break out
-                if date_regex.match(s_line):
+                if match_txn_date(s_line):
                     break
 
                 desc_parts.append(s_line)
