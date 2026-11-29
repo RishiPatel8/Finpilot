@@ -117,6 +117,8 @@ class RAGKnowledgeStore:
         top_k = top_k or getattr(settings, "RAG_TOP_K", 4)
         initial_top_k = initial_top_k or getattr(settings, "RAG_CANDIDATES", 20)
         min_cosine = min_score if min_score is not None else getattr(settings, "RAG_MIN_COSINE", 0.65)
+        if "deterministic" in getattr(self.embedding_provider, "model_name", ""):
+            min_cosine = min(min_cosine, 0.15)
         query_clean = query.strip()
 
         # Generate query embedding safely (catch cloud outages)

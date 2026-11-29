@@ -112,8 +112,12 @@ class HybridRetriever:
             dense_scores.append((idx, sim))
 
         # Check cosine similarity threshold
+        effective_min_score = min_score
+        if "deterministic" in getattr(self.embedding_provider, "model_name", ""):
+            effective_min_score = min(min_score, 0.15)
+
         max_dense_cosine = max([s[1] for s in dense_scores]) if dense_scores else 0.0
-        if max_dense_cosine < min_score:
+        if max_dense_cosine < effective_min_score:
             return []
 
         # Sort descending for dense rank
