@@ -2,6 +2,8 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import logging
+import asyncio
+from typing import Optional, Any
 
 from app.core.config import settings
 from app.db.session import engine, Base
@@ -236,6 +238,49 @@ def warmup_rag_store():
             )
     except Exception as e:
         logger.warning(f"RAG store startup warmup note: {e}")
+
+telegram_poller_task: Optional[asyncio.Task] = None
+telegram_poller_instance: Optional[Any] = None
+
+@app.on_event("startup")
+async def start_telegram_service():
+    global telegram_poller_task, telegram_poller_instance
+    token = getattr(settings, "TELEGRAM_BOT_TOKEN", None)
+    if not token:
+        logger.info("TELEGRAM_BOT_TOKEN not configured. Telegram bot service inactive.")
+        return
+
+    from app.telegram.client import telegram_client
+
+    webhook_url = (getattr(settings, "TELEGRAM_WEBHOOK_URL", "") or "").strip()
+    polling_mode = bool(getattr(settings, "TELEGRAM_POLLING_MODE", False))
+
+    if webhook_url:
+        full_wh_url = webhook_url if "/api/v1/telegram/webhook" in webhook_url else f"{webhook_url.rstrip('/')}{settings.API_V1_STR}/telegram/webhook"
+        secret = getattr(settings, "TELEGRAM_WEBHOOK_SECRET", None) or None
+        try:
+            res = await telegram_client.set_webhook(url=full_wh_url, secret_token=secret)
+            logger.info(f"Telegram bot webhook registered at {full_wh_url}: {res}")
+        except Exception as e:
+            logger.error(f"Failed to set Telegram webhook: {e}")
+    elif polling_mode:
+        from app.telegram.polling import TelegramPoller
+        telegram_poller_instance = TelegramPoller()
+        telegram_poller_task = asyncio.create_task(telegram_poller_instance.start())
+        logger.info("Telegram bot long-polling background worker started successfully.")
+
+@app.on_event("shutdown")
+async def stop_telegram_service():
+    global telegram_poller_task, telegram_poller_instance
+    if telegram_poller_instance:
+        telegram_poller_instance.stop()
+    if telegram_poller_task:
+        telegram_poller_task.cancel()
+        try:
+            await telegram_poller_task
+        except (asyncio.CancelledError, Exception):
+            pass
+    logger.info("Telegram bot service stopped.")
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):

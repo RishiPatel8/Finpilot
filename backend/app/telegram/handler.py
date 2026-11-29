@@ -135,13 +135,21 @@ class TelegramUpdateHandler:
 
         # Forward authorized message through real FinancialAgent
         logger.info("Forwarding Telegram message from user %s to FinancialAgent", user.id)
-        agent_result = FinancialAgent.process_message(
-            message=text,
-            user=user,
-            db=db,
-            conversation_id=f"tg_{chat_id}",
-            channel="telegram",
-        )
+        try:
+            agent_result = FinancialAgent.process_message(
+                message=text,
+                user=user,
+                db=db,
+                conversation_id=f"tg_{chat_id}",
+                channel="telegram",
+            )
+        except Exception as e:
+            logger.error("FinancialAgent failed to process Telegram message: %s", e, exc_info=True)
+            await self.client.send_message(
+                chat_id=chat_id,
+                text="⚠️ <b>Temporary AI CFO Error</b>\n\nI encountered an unexpected issue while analyzing your request. Please try again in a moment.",
+            )
+            return {"status": "error", "error": str(e)}
 
         # 5. Format & Dispatch Response
         return await self._dispatch_agent_response(chat_id, agent_result)
