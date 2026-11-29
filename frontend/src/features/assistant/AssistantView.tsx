@@ -275,6 +275,12 @@ export const AssistantView: React.FC<AssistantViewProps> = ({ onNavigateToTab })
     setLoading(true);
 
     try {
+      const historyPayload = messages.slice(-6).map((m) => ({
+        role: m.sender === 'assistant' ? 'assistant' : 'user',
+        sender: m.sender,
+        content: m.content,
+      }));
+
       const res = await apiRequest<{
         content: string;
         citations: string[];
@@ -287,6 +293,7 @@ export const AssistantView: React.FC<AssistantViewProps> = ({ onNavigateToTab })
           message: query,
           clarification_id: clarificationId,
           option_id: optionId,
+          chat_history: historyPayload,
           page_context: {
             page: 'assistant',
             url: window.location.pathname,

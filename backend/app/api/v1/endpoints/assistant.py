@@ -30,6 +30,7 @@ class ChatQueryRequest(BaseModel):
     conversation_id: Optional[str] = Field(default="default", description="Optional conversation session ID")
     clarification_id: Optional[str] = Field(default=None, description="Optional active clarification ID")
     option_id: Optional[str] = Field(default=None, description="Optional selected option ID")
+    chat_history: Optional[List[Dict[str, str]]] = Field(default=None, description="Optional recent chat turns from frontend")
 
 
 class ChatResponse(BaseModel):
@@ -175,7 +176,8 @@ def chat_with_assistant(
         page_context=req.page_context,
         conversation_id=req.conversation_id or "default",
         clarification_id=req.clarification_id,
-        option_id=req.option_id
+        option_id=req.option_id,
+        chat_history=req.chat_history
     )
 
     # Persist interaction to ChatMessage history

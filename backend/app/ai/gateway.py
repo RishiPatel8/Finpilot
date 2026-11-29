@@ -267,10 +267,11 @@ class SafeModelGateway(BaseAIProvider):
 
             if chat_history:
                 for turn in chat_history[-6:]:
-                    r = turn.get("role", "user")
+                    raw_role = turn.get("role") or ("assistant" if turn.get("sender") == "assistant" else "user")
+                    r = "assistant" if raw_role in ["assistant", "model", "bot"] else "user"
                     c = turn.get("content", "")
                     if c:
-                        messages.append({"role": r if r in ["user", "assistant", "system"] else "user", "content": c})
+                        messages.append({"role": r, "content": c})
 
             user_msg = f"{context_str}\n\nUser Question: {query}" if context_str else query
             messages.append({"role": "user", "content": user_msg})

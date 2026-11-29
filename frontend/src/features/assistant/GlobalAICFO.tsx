@@ -313,6 +313,12 @@ export const GlobalAICFO: React.FC<GlobalAICFOProps> = ({
     setLoading(true);
 
     try {
+      const historyPayload = messages.slice(-6).map((m) => ({
+        role: m.sender === 'assistant' ? 'assistant' : 'user',
+        sender: m.sender,
+        content: m.content,
+      }));
+
       const res = await apiRequest<{
         content: string;
         citations: string[];
@@ -326,6 +332,7 @@ export const GlobalAICFO: React.FC<GlobalAICFOProps> = ({
           message: query,
           clarification_id: clarificationId,
           option_id: optionId,
+          chat_history: historyPayload,
           page_context: {
             page: activePage,
             url: window.location.pathname,

@@ -239,4 +239,34 @@ def test_action_proposal_review_block_structure():
     assert final_answer.count("Create a tracked financial savings goal of ₹300,000 by 2027-12-31.") == 1
 
 
+def test_conversation_memory_contextual_query_resolution():
+    from app.ai.memory import ConversationMemoryService
+
+    history = [
+        {"role": "user", "sender": "user", "content": "Should I invest 5 lakh in a liquid fund or fixed deposit?"},
+        {
+            "role": "assistant",
+            "sender": "assistant",
+            "content": (
+                "Fixed deposits give guaranteed interest with DICGC insurance up to ₹5 lakh. "
+                "Would you like me to simulate fixed deposit (FD) returns or explain how FD interest is taxed?"
+            )
+        }
+    ]
+
+    # When user replies with a simple 'yes' or 'sure'
+    resolved = ConversationMemoryService.resolve_contextual_query("yes", history)
+    assert "Fixed Deposit (FD)" in resolved
+    assert "tax" in resolved.lower() or "returns" in resolved.lower()
+
+    # Another follow-up variant
+    resolved_sure = ConversationMemoryService.resolve_contextual_query("sure please", history)
+    assert "Fixed Deposit (FD)" in resolved_sure
+
+    # Non-affirmative normal query is preserved unchanged
+    resolved_other = ConversationMemoryService.resolve_contextual_query("What is Section 80C limit?", history)
+    assert resolved_other == "What is Section 80C limit?"
+
+
+
 

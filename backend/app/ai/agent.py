@@ -63,11 +63,29 @@ class FinancialAgent:
         conversation_id: str = "default",
         channel: str = "web",
         clarification_id: Optional[str] = None,
-        option_id: Optional[str] = None
+        option_id: Optional[str] = None,
+        chat_history: Optional[List[Dict[str, str]]] = None
     ) -> Dict[str, Any]:
         msg_clean = message.strip()
         msg_lower = msg_clean.lower()
         now = datetime.now(timezone.utc)
+
+        # Retrieve recent history (from DB if user is logged in, blended with client chat_history)
+        recent_history = ConversationMemoryService.get_recent_messages(
+            user=user,
+            db=db,
+            limit=8,
+            conversation_id=conversation_id
+        )
+        if not recent_history and chat_history:
+            recent_history = [
+                {
+                    "role": "assistant" if (t.get("role") or t.get("sender")) == "assistant" else "user",
+                    "sender": t.get("sender") or ("assistant" if t.get("role") == "assistant" else "user"),
+                    "content": t.get("content", "")
+                }
+                for t in chat_history
+            ]
 
         # -------------------------------------------------------------
         # STEP 1: Persistent Clarification Resolution (User- and Conversation-Scoped)
@@ -203,8 +221,15 @@ class FinancialAgent:
 
             if active_pending:
                 import re
+                last_asst_content = ""
+                for h in reversed(recent_history):
+                    if (h.get("role") or h.get("sender")) == "assistant":
+                        last_asst_content = h.get("content", "")
+                        break
+                is_prior_action_proposal = ("Action Proposal:" in last_asst_content or "confirm and execute this change" in last_asst_content)
+
                 informal_affirmations = ["ok", "okay", "sure", "yep", "yeah"]
-                if any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
+                if is_prior_action_proposal and any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
                     return {
                         "content": (
                             "⚠️ **Button Confirmation Required**\n\n"
@@ -305,13 +330,6 @@ class FinancialAgent:
         # -------------------------------------------------------------
         # STEP 3: Retrieve Conversation Memory and Context
         # -------------------------------------------------------------
-        recent_history = ConversationMemoryService.get_recent_messages(
-            user=user,
-            db=db,
-            limit=8,
-            conversation_id=conversation_id
-        )
-
         full_context = FinancialContextService.get_complete_financial_context(
             user=user,
             db=db,
@@ -320,14 +338,15 @@ class FinancialAgent:
         full_context["conversation_id"] = conversation_id
 
         # -------------------------------------------------------------
-        # STEP 4: ONLY LLM-BASED TOOL CALLING (All Previous Heuristic Actions Removed)
+        # STEP 4: Contextual Query Resolution & LLM Tool Calling
         # -------------------------------------------------------------
-        # Direct all user financial questions, inquiries, and write proposals
-        # directly to the LLM with registered core tools. The model decides what
-        # tools to execute, backend handles execution, and returns grounded answers.
+        resolved_query = ConversationMemoryService.resolve_contextual_query(msg_clean, recent_history)
+        if resolved_query != msg_clean:
+            logger.info(f"Contextually resolved follow-up '{msg_clean}' -> '{resolved_query}'")
+
         provider = get_ai_provider()
         res = provider.generate_response(
-            query=msg_clean,
+            query=resolved_query,
             chat_history=recent_history,
             user_context=full_context,
             user=user,

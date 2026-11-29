@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
@@ -34,7 +35,78 @@ class ConversationMemoryService:
             ChatMessage.user_id == user.id
         ).order_by(ChatMessage.created_at.desc()).limit(limit).all()
 
-        return [{"sender": m.sender, "content": m.content} for m in reversed(past)]
+        return [
+            {
+                "role": "assistant" if m.sender == "assistant" else "user",
+                "sender": m.sender,
+                "content": m.content
+            }
+            for m in reversed(past)
+        ]
+
+    @classmethod
+    def resolve_contextual_query(cls, query: str, recent_history: List[Dict[str, str]]) -> str:
+        """
+        Resolves short, conversational follow-ups ('yes', 'sure', 'tell me more', 'explain that')
+        against the immediate conversational context so that RAG retrieval, intent parsing,
+        and LLM tool execution understand the user's intent.
+        """
+        q_clean = query.strip()
+        q_lower = q_clean.lower().strip("?!., ")
+
+        # Short affirmative or continuative follow-ups
+        short_followup_patterns = [
+            "yes", "yeah", "yep", "sure", "ok", "okay", "yes please", "sure please",
+            "tell me more", "explain", "explain it", "explain this", "explain more",
+            "simulate", "simulate it", "simulate this", "go ahead", "do it", "continue",
+            "yes tell me", "yes explain", "yes simulate", "please explain", "what about that",
+            "tell me", "details please", "more details", "yes do that", "yes i want to know",
+            "know about it", "i want to know", "yes tell", "why not", "definitely"
+        ]
+
+        if not recent_history:
+            return q_clean
+
+        is_short_followup = q_lower in short_followup_patterns or (len(q_clean.split()) <= 4 and any(w in q_lower for w in ["yes", "sure", "more", "explain", "simulate", "know"]))
+
+        if is_short_followup:
+            last_assistant_msg = ""
+            for msg in reversed(recent_history):
+                role = msg.get("role") or msg.get("sender")
+                if role == "assistant":
+                    last_assistant_msg = msg.get("content", "")
+                    break
+
+            if last_assistant_msg:
+                # 1. Specific financial instrument patterns
+                if re.search(r"\b(?:fixed deposit|fd)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Explain Fixed Deposit (FD) returns, interest rates, safety, DICGC guarantee, and tax rules in detail ({q_clean})"
+
+                if re.search(r"\b(?:liquid mutual fund|liquid fund)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Compare Liquid Mutual Funds vs Fixed Deposits with expected returns and tax treatment ({q_clean})"
+
+                if re.search(r"\b(?:new tax regime|old regime|section 115bac|deductions?)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Explain tax planning deductions, Section 80C, 80D, 24b, and regime comparison ({q_clean})"
+
+                if re.search(r"\b(?:car|purchase|down payment|auto loan|emi)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Simulate auto loan EMI and down payment savings goal ({q_clean})"
+
+                if re.search(r"\b(?:emergency fund|runway)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Explain emergency fund runway sizing and liquid fund allocation ({q_clean})"
+
+                if re.search(r"\b(?:fire|retire|retirement|corpus)\b", last_assistant_msg, re.IGNORECASE):
+                    return f"Calculate retirement corpus and monthly SIP required ({q_clean})"
+
+                # 2. Extract offered topic from question sentences ending with '?'
+                sentences = re.split(r"[.?!]\s+", last_assistant_msg)
+                question_sentences = [s for s in sentences if "?" in s or "would you like" in s.lower()]
+                if question_sentences:
+                    last_q = question_sentences[-1].strip()
+                    topic_clause = re.sub(r"(?i)^(?:would you like me to|would you like to|can i help you|do you want to)\s+", "", last_q).rstrip("?")
+                    if len(topic_clause) > 5:
+                        return f"{topic_clause.capitalize()} ({q_clean})"
+
+        return q_clean
 
     @classmethod
     def set_user_preference(
