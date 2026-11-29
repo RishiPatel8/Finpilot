@@ -35,7 +35,20 @@ class RAGKnowledgeStore:
         chunker: Optional[RecursiveDocumentChunker] = None,
         reranker: Optional[CrossEncoderReranker] = None
     ):
-        self.embedding_provider = embedding_provider or get_embedding_provider()
+        if embedding_provider is None:
+            # Match active embedding provider to the vector space stored in database
+            try:
+                with SessionLocal() as db:
+                    first_chunk = db.query(RAGChunk).filter(RAGChunk.is_active.is_(True)).first()
+                    if first_chunk and first_chunk.embedding_model and "deterministic" in str(first_chunk.embedding_model).lower():
+                        from app.rag.embeddings import DeterministicEmbeddingProvider
+                        self.embedding_provider = DeterministicEmbeddingProvider()
+                    else:
+                        self.embedding_provider = get_embedding_provider()
+            except Exception:
+                self.embedding_provider = get_embedding_provider()
+        else:
+            self.embedding_provider = embedding_provider
         self.chunker = chunker or RecursiveDocumentChunker(chunk_size_tokens=180, overlap_tokens=60)
         self.reranker = reranker or default_reranker
         self.retriever = HybridRetriever(

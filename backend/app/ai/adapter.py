@@ -1515,6 +1515,7 @@ class GeminiAIProvider(BaseAIProvider):
             )
 
             is_financial_inquiry = is_user_finance_query or any(w in query.lower() for w in [
+                "nps", "pension", "hra", "gold", "sgb", "ppf", "insurance", "lic",
                 "liquid fund", "bond", "fixed deposit", "fd", "tax", "salary", "slab", "80c", "115bac",
                 "regime", "invest", "investment", "yield", "fire", "retire", "retirement", "afford", "emi", "loan", "debt",
                 "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
@@ -1739,6 +1740,7 @@ class GroqAIProvider(BaseAIProvider):
             )
 
             is_financial_inquiry = is_user_finance_query or any(w in query.lower() for w in [
+                "nps", "pension", "hra", "gold", "sgb", "ppf", "insurance", "lic",
                 "liquid fund", "bond", "fixed deposit", "fd", "tax", "salary", "slab", "80c", "115bac",
                 "regime", "invest", "investment", "yield", "fire", "retire", "retirement", "afford", "emi", "loan", "debt",
                 "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
@@ -1801,8 +1803,8 @@ class GroqAIProvider(BaseAIProvider):
 
             context_str = (
                 f"{profile_summary}"
-                f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, tax calculations, or affordability, "
-                f"you MUST call the corresponding tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
+                f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, statutory rules, tax calculations, or affordability, "
+                f"you MUST call the corresponding tool (search_knowledge_base, get_account_balances, search_transactions, get_debt_and_liabilities, "
                 f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action)."
             )
 
