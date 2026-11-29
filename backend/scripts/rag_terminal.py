@@ -82,7 +82,8 @@ def inspect_query(query: str, top_k: int = 4, show_full_chunk: bool = False):
             print(f"    ├─ {Colors.BOLD}Citation:{Colors.RESET} {Colors.CYAN}{citation}{Colors.RESET}")
             print(f"    ├─ {Colors.BOLD}Topic:{Colors.RESET} {topic}")
             print(f"    ├─ {Colors.BOLD}Accuracy / Relevance:{Colors.RESET} {score_badge}")
-            print(f"    ├─ {Colors.DIM}Ranks: Dense={dense_rank} | Sparse={sparse_rank}{Colors.RESET}")
+            is_reranked = "✓ Cross-Encoder Reranked" if chunk.get("reranked") else "Stage 1 RRF"
+            print(f"    ├─ {Colors.DIM}Stage 2 Status: {is_reranked} | Ranks: Dense={dense_rank} Sparse={sparse_rank}{Colors.RESET}")
             
             if show_full_chunk:
                 print(f"    └─ {Colors.BOLD}Content:{Colors.RESET}\n{Colors.DIM}{content}{Colors.RESET}\n")
