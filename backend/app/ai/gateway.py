@@ -351,6 +351,14 @@ class SafeModelGateway(BaseAIProvider):
                                     r2 = client.post(endpoint_url, headers=headers, json=follow_payload)
                                 if r2.status_code == 200:
                                     resp_text = r2.json()["choices"][0]["message"]["content"]
+                                    if last_tool_res and last_tool_res.get("status") == "unauthenticated":
+                                        resp_text = (
+                                            "🔐 **Sign-In Required**\n\n"
+                                            "To record financial goals, track debts, or manage subscriptions in FinPilot, "
+                                            "you need to be signed in to your account.\n\n"
+                                            "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
+                                            "to save this goal to your account."
+                                        )
                                     used_provider = provider
                                     used_model = model_name
                                     break
@@ -362,6 +370,14 @@ class SafeModelGateway(BaseAIProvider):
                                 used_model = model_name
                                 if pending_action_data:
                                     resp_text = "I have staged this action for your review and explicit confirmation."
+                                elif last_tool_res and last_tool_res.get("status") == "unauthenticated":
+                                    resp_text = (
+                                        "🔐 **Sign-In Required**\n\n"
+                                        "To record financial goals, track debts, or manage subscriptions in FinPilot, "
+                                        "you need to be signed in to your account.\n\n"
+                                        "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
+                                        "to save this goal to your account."
+                                    )
                                 elif last_tool_res and last_tool_res.get("status") == "validation_failed":
                                     resp_text = f"⚠️ **Action Pre-Check Failed**\n\n{last_tool_res.get('message')}"
                                 elif last_tool_res and last_tool_res.get("message"):
