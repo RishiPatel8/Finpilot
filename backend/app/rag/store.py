@@ -51,6 +51,24 @@ class RAGKnowledgeStore:
             return
 
         self.chunks.clear()
+
+        # 1. Primary path: Load already stored and embedded chunks directly from Neon / PostgreSQL
+        if not force:
+            try:
+                with SessionLocal() as db:
+                    db_chunks = db.query(RAGChunk).filter(RAGChunk.is_active.is_(True)).all()
+                    if db_chunks:
+                        self.chunks = [c.to_dict() for c in db_chunks]
+                        self._is_ingested = True
+                        logger.info(
+                            f"Loaded {len(self.chunks)} precomputed RAG chunks with existing vector embeddings from Neon database. "
+                            f"Zero external embedding calls required on server restart."
+                        )
+                        return
+            except Exception as e:
+                logger.debug(f"Could not load precomputed chunks from DB: {e}")
+
+        # 2. Offline fallback: Only re-chunk and re-embed if DB is empty or force=True
         raw_chunks = self.chunker.chunk_corpus(OFFICIAL_FINANCIAL_CORPUS)
 
         texts_to_embed = [f"{c['title']}. {c['citation']}. {c['content']}" for c in raw_chunks]
