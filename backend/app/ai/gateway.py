@@ -297,7 +297,7 @@ class SafeModelGateway(BaseAIProvider):
                         "model": model_name,
                         "messages": messages,
                         "temperature": 0.1,
-                        "max_tokens": 1024,
+                        "max_tokens": 2048,
                         "tools": CORE_TOOLS_JSON_SCHEMA,
                         "tool_choice": "auto"
                     }
@@ -343,7 +343,7 @@ class SafeModelGateway(BaseAIProvider):
                                 "model": model_name,
                                 "messages": messages,
                                 "temperature": 0.1,
-                                "max_tokens": 1024
+                                "max_tokens": 2048
                             }
                             try:
                                 with httpx.Client(timeout=self.timeout_seconds) as client:
