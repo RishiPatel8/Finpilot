@@ -222,20 +222,23 @@ class SafeModelGateway(BaseAIProvider):
             profile_summary = ""
             if user_context:
                 profile_items = []
-                if user_context.get("monthly_income"):
-                    profile_items.append(f"Declared Monthly Income: ₹{float(user_context['monthly_income']):,.0f}")
-                if user_context.get("monthly_expenses"):
-                    profile_items.append(f"Declared Monthly Living Expenses: ₹{float(user_context['monthly_expenses']):,.0f}")
+                inc_val = float(user_context.get("monthly_income") or 0.0)
+                exp_val = float(user_context.get("monthly_expenses") or 0.0)
+                if inc_val > 0:
+                    profile_items.append(f"Declared Monthly Income: ₹{inc_val:,.0f}")
+                if exp_val > 0:
+                    profile_items.append(f"Declared Monthly Living Expenses: ₹{exp_val:,.0f}")
+                if inc_val > 0 and exp_val > 0:
+                    surplus_val = inc_val - exp_val
+                    profile_items.append(f"Net Monthly Cash Flow Surplus: ₹{surplus_val:,.0f}/month (Income ₹{inc_val:,.0f} - Expenses ₹{exp_val:,.0f})")
 
-                # Recurring & Bills Context
+                # Recurring & Bills Context (Avoid confusing subscription costs with household deficit)
                 rec_exp = float(user_context.get("recurring_monthly_expenses", 0.0) or 0.0)
-                rec_inc = float(user_context.get("recurring_monthly_income", 0.0) or 0.0)
                 conf_count = user_context.get("confirmed_recurring_count", 0)
                 det_count = user_context.get("unreviewed_detections_count", 0)
                 if conf_count > 0 or det_count > 0 or rec_exp > 0:
                     profile_items.append(
-                        f"Recurring Payments Ledger: {conf_count} active confirmed bill(s) totaling ₹{rec_exp:,.0f}/month "
-                        f"(Net Recurring Cash Flow: ₹{rec_inc - rec_exp:,.0f}/mo), {det_count} detected candidates awaiting review in queue"
+                        f"Tracked Recurring Subscriptions & Fixed Bills: {conf_count} bill(s) totaling ₹{rec_exp:,.0f}/month, {det_count} detected candidates awaiting review in queue"
                     )
 
                 # Active Screen / Page Context
@@ -248,9 +251,9 @@ class SafeModelGateway(BaseAIProvider):
 
             context_str = (
                 f"{profile_summary}"
-                f"To answer questions regarding bank balances, statement transactions, active debts, or recurring bills, "
-                f"you MUST call the corresponding database tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
-                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, or propose_financial_action)."
+                f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, tax calculations, or affordability, "
+                f"you MUST call the corresponding tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
+                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action)."
             )
 
             date_context = (

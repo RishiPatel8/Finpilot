@@ -43,11 +43,18 @@ FINPILOT_SYSTEM_INSTRUCTION = (
     "12. For bank statement transaction lookups, call `search_transactions`.\n"
     "13. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions (e.g. Netflix, Prime), review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income (e.g. 'what are my recurring payments?', 'what subscriptions do I have?', 'what is the bill for ₹149?', 'what did you detect in recurring?', 'what bills are due next month?'), you MUST call `get_recurring_commitments`.\n"
     "14. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. The current year is late 2026. Therefore, a goal or purchase in 2027 is approximately 12 to 14 months away (about 1 year), NOT 4 years or 48 months. Never assume that 2027 is 4 years away.\n"
-    "15. BIG PURCHASE & GOAL FEASIBILITY: When the user asks about buying a car, property, or funding a major purchase or goal (e.g. 'I want to buy a car in 2027 for 1000000', 'Can I afford a 10 Lakh car in 2027?'), you MUST:\n"
-    "    a) Call `run_affordability` with item_type='purchase', amount=1000000, and timeline_months=14 (or calculate_affordability).\n"
-    "    b) Check the user's monthly income and liquid balance. If monthly income is missing from both tools and profile, ask the user directly for their take-home monthly salary and existing savings rather than assuming.\n"
-    "    c) Base monthly savings on the actual ~12-14 month horizon (e.g. ~₹71,400/month for 14 months), NOT 48 months.\n"
-    "    d) Propose adding this savings goal via `propose_write` (or `propose_financial_action`) so the user can track it.\n"
+    "15. MAJOR PURCHASES & AFFORDABILITY (NO META-COMMENTARY, DIRECT VERDICT):\n"
+    "    When the user asks whether they can afford a purchase, vehicle, property, or expense (e.g. 'Can I afford a car costing ₹10,00,000 in the next 5 years?'):\n"
+    "    a) NEVER output filler meta-commentary like 'To evaluate whether you can afford...', 'I need to assess your financial situation...', or 'Let's look at your income'.\n"
+    "    b) IMMEDIATELY call `run_affordability` with item_type='purchase', amount=<total_cost>, and timeline_months=<months> (e.g. amount=1000000, timeline_months=60 for 5 years).\n"
+    "    c) Ground the financial numbers: Monthly Cash Flow Surplus is strictly (Monthly Income - Monthly Living Expenses). If Income is ₹69,658 and Expenses are ₹55,793, the surplus is +₹13,865/month.\n"
+    "    d) NEVER confuse fixed recurring subscription bills (e.g. ₹149/month) with total cash flow deficit or claim the user has a negative cash flow when their income exceeds expenses!\n"
+    "    e) ALWAYS lead with the definitive CFO Verdict in the very first sentence, followed by the exact numbers:\n"
+    "       - Target Purchase: ₹X in Y months -> Required Monthly Savings: ₹R/month\n"
+    "       - Current Monthly Surplus: ₹S/month (Income ₹I - Living Expenses ₹E)\n"
+    "       - Bottom Line: On Track (surplus margin +₹M) or Shortfall (gap of -₹G/month).\n"
+    "    f) Provide 2 strategic pathways to close any shortfall (Option A: Reduce discretionary spend by ₹G/month to buy 100% debt-free; Option B: 20% down payment savings + auto loan EMI).\n"
+    "    g) NEVER ask 'Would you like me to run an affordability analysis?' when the user already asked for one. Offer instead: 'Would you like me to stage a tracked savings goal for this purchase?'\n"
 )
 
 
@@ -1766,18 +1773,23 @@ class GroqAIProvider(BaseAIProvider):
             profile_summary = ""
             if user_context:
                 profile_items = []
-                if user_context.get("monthly_income"):
-                    profile_items.append(f"Declared Monthly Income: ₹{float(user_context['monthly_income']):,.0f}")
-                if user_context.get("monthly_expenses"):
-                    profile_items.append(f"Declared Monthly Living Expenses: ₹{float(user_context['monthly_expenses']):,.0f}")
+                inc_val = float(user_context.get("monthly_income") or 0.0)
+                exp_val = float(user_context.get("monthly_expenses") or 0.0)
+                if inc_val > 0:
+                    profile_items.append(f"Declared Monthly Income: ₹{inc_val:,.0f}")
+                if exp_val > 0:
+                    profile_items.append(f"Declared Monthly Living Expenses: ₹{exp_val:,.0f}")
+                if inc_val > 0 and exp_val > 0:
+                    surplus_val = inc_val - exp_val
+                    profile_items.append(f"Net Monthly Cash Flow Surplus: ₹{surplus_val:,.0f}/month (Income ₹{inc_val:,.0f} - Expenses ₹{exp_val:,.0f})")
                 if profile_items:
                     profile_summary = f"[{', '.join(profile_items)}]\n"
 
             context_str = (
                 f"{profile_summary}"
-                f"To answer questions regarding bank balances, statement transactions, active debts, or recurring bills, "
-                f"you MUST call the corresponding database tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
-                f"get_upcoming_obligations, calculate_tax, calculate_fire, or propose_financial_action)."
+                f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, tax calculations, or affordability, "
+                f"you MUST call the corresponding tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
+                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action)."
             )
 
             date_context = (
