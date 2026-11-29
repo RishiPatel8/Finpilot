@@ -43,40 +43,58 @@ def ingest_corpus_to_db(
 
     if db is not None:
         try:
+            # Batch generate embeddings for maximum speed and efficiency
+            texts_to_embed = [
+                f"{c['title']}. {c['citation']}. {sanitize_document_text(c['content'])}"
+                for c in raw_chunks
+            ]
+            embeddings = provider.embed_batch(texts_to_embed, batch_size=32)
+            model_name = getattr(provider, "model_name", "text-embedding-004")
+
             # Upsert into database
-            for chunk_data in raw_chunks:
+            for chunk_data, emb in zip(raw_chunks, embeddings):
                 cleaned_content = sanitize_document_text(chunk_data["content"])
-                full_text = f"{chunk_data['title']}. {chunk_data['citation']}. {cleaned_content}"
-                embedding = provider.embed_text(full_text)
 
                 existing = db.query(StatutoryChunk).filter(StatutoryChunk.id == chunk_data["id"]).first()
                 if existing:
                     existing.title = chunk_data["title"]
-                    existing.publisher = chunk_data["publisher"]
+                    existing.section_heading = chunk_data.get("section_heading", chunk_data["title"])
+                    existing.source = chunk_data.get("source", chunk_data.get("publisher", "Statutory Corpus"))
+                    existing.publisher = chunk_data.get("publisher", "Government of India")
                     existing.citation = chunk_data["citation"]
                     existing.url = chunk_data.get("url")
+                    existing.fy = chunk_data.get("fy")
                     existing.topic = chunk_data["topic"]
+                    existing.source_type = chunk_data.get("source_type", "statute")
                     existing.effective_date = chunk_data.get("effective_date")
                     existing.jurisdiction = chunk_data.get("jurisdiction", "IN")
                     existing.content = cleaned_content
+                    existing.content_hash = chunk_data.get("content_hash", chunk_data["id"])
                     existing.tags = chunk_data.get("tags", [])
-                    existing.embedding = embedding
+                    existing.embedding = emb
+                    existing.embedding_model = model_name
                 else:
                     new_chunk = StatutoryChunk(
                         id=chunk_data["id"],
+                        content_hash=chunk_data.get("content_hash", chunk_data["id"]),
                         document_id=chunk_data["document_id"],
                         chunk_index=chunk_data["chunk_index"],
                         total_chunks=chunk_data["total_chunks"],
                         title=chunk_data["title"],
-                        publisher=chunk_data["publisher"],
+                        section_heading=chunk_data.get("section_heading", chunk_data["title"]),
+                        source=chunk_data.get("source", chunk_data.get("publisher", "Statutory Corpus")),
+                        publisher=chunk_data.get("publisher", "Government of India"),
                         citation=chunk_data["citation"],
                         url=chunk_data.get("url"),
+                        fy=chunk_data.get("fy"),
                         topic=chunk_data["topic"],
+                        source_type=chunk_data.get("source_type", "statute"),
                         effective_date=chunk_data.get("effective_date"),
                         jurisdiction=chunk_data.get("jurisdiction", "IN"),
                         content=cleaned_content,
                         tags=chunk_data.get("tags", []),
-                        embedding=embedding,
+                        embedding=emb,
+                        embedding_model=model_name,
                     )
                     db.add(new_chunk)
 
