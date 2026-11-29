@@ -115,7 +115,13 @@ class SafeModelGateway(BaseAIProvider):
         """
         candidates = []
         openrouter_key = getattr(settings, "OPENROUTER_API_KEY", "").strip()
-        groq_key = getattr(settings, "GROQ_API_KEY", "").strip() or getattr(settings, "LLM_API_KEY", "").strip()
+        groq_key = getattr(settings, "GROQ_API_KEY", "").strip()
+        if not groq_key and getattr(settings, "LLM_API_KEY", "").startswith("gsk_"):
+            groq_key = settings.LLM_API_KEY.strip()
+
+        gemini_key = getattr(settings, "GEMINI_API_KEY", "").strip()
+        if not gemini_key and (getattr(settings, "LLM_API_KEY", "").startswith("AQ.") or getattr(settings, "LLM_API_KEY", "").startswith("AIza")):
+            gemini_key = settings.LLM_API_KEY.strip()
 
         # 1. OpenRouter (Primary high-performance tool-calling tier)
         if openrouter_key:
@@ -145,6 +151,16 @@ class SafeModelGateway(BaseAIProvider):
             
             candidates.append(("groq", groq_primary, groq_url, groq_headers))
             candidates.append(("groq", groq_fast, groq_url, groq_headers))
+
+        # 3. Google Gemini (Google AI tier via OpenAI-compatible endpoint)
+        if gemini_key:
+            gemini_headers = {
+                "Authorization": f"Bearer {gemini_key}",
+                "Content-Type": "application/json"
+            }
+            gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+            candidates.append(("gemini", "gemini-3.5-flash-lite", gemini_url, gemini_headers))
+            candidates.append(("gemini", "gemini-3.8-flash", gemini_url, gemini_headers))
 
         return candidates
 
