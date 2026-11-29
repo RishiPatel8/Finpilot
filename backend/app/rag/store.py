@@ -181,7 +181,7 @@ class RAGKnowledgeStore:
                             dense_q = dense_q.filter(RAGChunk.source_type != "user_statement")
 
                         dense_rows = dense_q.order_by(
-                            RAGChunk.embedding.cosine_distance(query_vec)
+                            RAGChunk.embedding.op('<=>')(query_vec)
                         ).limit(candidate_pool_size).all()
 
                     # Full-Text Search via PostgreSQL tsvector / plainto_tsquery
@@ -195,10 +195,10 @@ class RAGKnowledgeStore:
                                     ) AS rank
                             FROM rag_chunks
                             WHERE is_active = TRUE
-                              AND (:topic IS NULL OR topic = :topic)
+                              AND (CAST(:topic AS VARCHAR) IS NULL OR topic = CAST(:topic AS VARCHAR))
                               AND (
                                   source_type != 'user_statement'
-                                  OR (:uid IS NOT NULL AND :uid_tag = ANY(tags))
+                                  OR (CAST(:uid AS VARCHAR) IS NOT NULL AND tags::text LIKE '%' || CAST(:uid_tag AS VARCHAR) || '%')
                               )
                               AND to_tsvector('english', coalesce(title, '') || ' ' || coalesce(citation, '') || ' ' || coalesce(content, '')) @@ plainto_tsquery('english', :q)
                             ORDER BY rank DESC
@@ -236,6 +236,7 @@ class RAGKnowledgeStore:
                         s_r = sparse_ranks.get(cid, 100)
                         rrf = (1.0 / (60 + d_r)) + (1.0 / (60 + s_r))
                         cand_dict = chunk_obj.to_dict()
+                        cand_dict["chunk_id"] = cand_dict.get("chunk_id") or cand_dict.get("id")
                         cand_dict["initial_score"] = round(rrf * 10, 4)
 
                         # Compute cosine similarity on the raw vector
@@ -257,9 +258,13 @@ class RAGKnowledgeStore:
                     rrf_scored.sort(key=lambda x: x["initial_score"], reverse=True)
                     top_candidates = rrf_scored[:candidate_pool_size]
 
-                    # Filter candidates against cosine threshold (in hybrid mode) or rank threshold (in sparse-only fallback)
+                    # Filter candidates against cosine threshold (in hybrid mode) or preserve top lexical FTS matches
                     if dense_available and query_vec:
-                        valid_candidates = [c for c in top_candidates if c.get("cosine_similarity", 0.0) >= min_cosine]
+                        valid_candidates = [
+                            c for c in top_candidates
+                            if c.get("cosine_similarity", 0.0) >= min_cosine
+                            or sparse_ranks.get(c.get("id"), 100) <= 5
+                        ]
                     else:
                         valid_candidates = top_candidates
 

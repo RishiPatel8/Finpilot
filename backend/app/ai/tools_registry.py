@@ -299,9 +299,17 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
         q = q.filter(Transaction.category.ilike(f"%{args.category.strip()}%"))
 
     if args.date_from:
-        q = q.filter(Transaction.date >= args.date_from)
+        try:
+            d_from = date.fromisoformat(str(args.date_from))
+        except Exception:
+            d_from = args.date_from
+        q = q.filter(Transaction.date >= d_from)
     if args.date_to:
-        q = q.filter(Transaction.date <= args.date_to)
+        try:
+            d_to = date.fromisoformat(str(args.date_to))
+        except Exception:
+            d_to = args.date_to
+        q = q.filter(Transaction.date <= d_to)
     if args.min_amount:
         q = q.filter(Transaction.amount >= Decimal(str(args.min_amount)))
     if args.max_amount:
@@ -399,7 +407,8 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
 # ---------------------------------------------------------------------
 def search_knowledge_base_handler(args: SearchKnowledgeBaseArgs, user: Optional[User], db: Session) -> Dict[str, Any]:
     retriever = KnowledgeRetriever()
-    results = retriever.search(query=args.query, top_k=5, db=db)
+    uid = user.id if user else None
+    results = retriever.search(query=args.query, top_k=5, user_id=uid)
 
     valid_chunks = [c for c in results if c.get("score", 0.0) >= 0.15]
     if not valid_chunks:
