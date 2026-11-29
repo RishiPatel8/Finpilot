@@ -19,7 +19,8 @@ from app.ai.adapter import (
     MockAIProvider,
     KnowledgeRetriever,
     FINPILOT_SYSTEM_INSTRUCTION,
-    clean_action_response
+    clean_action_response,
+    format_sources_for_prompt
 )
 
 logger = logging.getLogger("finpilot.ai.gateway")
@@ -190,21 +191,19 @@ class SafeModelGateway(BaseAIProvider):
         user: Optional[Any] = None,
         db: Optional[Any] = None
     ) -> Dict[str, Any]:
+        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+            res["provider"] = "gateway"
+            res["model"] = "deterministic-mock"
+            return res
+
         try:
             # 1. Statutory Ground Truth Retrieval (RAG)
             user_id = user_context.get("user_id") if user_context else None
             rag_top_k = getattr(settings, "RAG_TOP_K", 4)
             retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
 
-            sources_text = "\n\n".join([
-                f"[Chunk {i+1}]\n"
-                f"Source: {d.get('source', '')}\n"
-                f"Source Type: {d.get('source_type', 'statute')}\n"
-                f"Financial Year: {d.get('fy', '2025-26')}\n"
-                f"Citation: {d.get('citation', '')}\n"
-                f"Content:\n{d.get('content', '')}"
-                for i, d in enumerate(retrieved_docs)
-            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+            sources_text = format_sources_for_prompt(retrieved_docs)
 
             statutory_context = (
                 "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
@@ -438,7 +437,7 @@ class SafeModelGateway(BaseAIProvider):
                     f"{items_str}\n\n"
                     f"> [!IMPORTANT]\n"
                     f"> {prev.get('disclaimer', '')}\n\n"
-                    f"**Would you like me to confirm and execute this change, or cancel?**"
+                    f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
                 )
                 if "Action Proposal:" not in final_answer:
                     cleaned_intro = clean_action_response(final_answer, prev)
@@ -452,7 +451,7 @@ class SafeModelGateway(BaseAIProvider):
             if retrieved_docs:
                 citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
             else:
-                citations = ["FinPilot Verified Financial Records"]
+                citations = []
 
             return {
                 "content": final_answer,

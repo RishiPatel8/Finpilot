@@ -193,9 +193,10 @@ class RAGKnowledgeStore:
                         else:
                             dense_q = dense_q.filter(RAGChunk.source_type != "user_statement")
 
+                        qvec_str = "[" + ",".join(str(x) for x in query_vec) + "]"
                         dense_rows = dense_q.order_by(
-                            RAGChunk.embedding.op('<=>')(query_vec)
-                        ).limit(candidate_pool_size).all()
+                            text("rag_chunks.embedding <=> :qvec")
+                        ).params(qvec=qvec_str).limit(candidate_pool_size).all()
 
                     # Full-Text Search via PostgreSQL tsvector / plainto_tsquery
                     sparse_rows = []
@@ -254,6 +255,12 @@ class RAGKnowledgeStore:
 
                         # Compute cosine similarity on the raw vector
                         emb = cand_dict.get("embedding")
+                        if isinstance(emb, str):
+                            try:
+                                emb = json.loads(emb)
+                            except Exception:
+                                emb = [float(x) for x in emb.strip("[]() \t\n\r").split(",") if x.strip()]
+                            cand_dict["embedding"] = emb
                         if emb and len(emb) == len(query_vec):
                             dot = sum(a * b for a, b in zip(query_vec, emb))
                             norm_q = math.sqrt(sum(a * a for a in query_vec)) or 1.0
@@ -322,6 +329,12 @@ class RAGKnowledgeStore:
             max_c = 0.0
             for c in self.chunks:
                 emb = c.get("embedding")
+                if isinstance(emb, str):
+                    try:
+                        emb = json.loads(emb)
+                    except Exception:
+                        emb = [float(x) for x in emb.strip("[]() \t\n\r").split(",") if x.strip()]
+                    c["embedding"] = emb
                 if emb and len(emb) == len(query_vec):
                     dot = sum(a * b for a, b in zip(query_vec, emb))
                     norm_q = math.sqrt(sum(a * a for a in query_vec)) or 1.0

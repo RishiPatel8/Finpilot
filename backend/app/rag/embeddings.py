@@ -83,7 +83,7 @@ class CloudGeminiEmbeddingProvider(BaseEmbeddingProvider):
 
     @property
     def model_name(self) -> str:
-        if self._quota_exhausted:
+        if not self.api_key or self._quota_exhausted:
             return "deterministic-768"
         return self._model_name
 
@@ -138,6 +138,7 @@ class CloudGeminiEmbeddingProvider(BaseEmbeddingProvider):
                     continue
                 else:
                     logger.debug(f"Gemini embed_content note: {e}")
+                    self._quota_exhausted = True
                     break
 
         return self.fallback.embed_text(text)

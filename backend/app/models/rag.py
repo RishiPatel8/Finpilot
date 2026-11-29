@@ -53,9 +53,21 @@ class VectorType(TypeDecorator):
         if value is None:
             return None
         if hasattr(value, "tolist"):
-            return value.tolist()
+            return [float(x) for x in value.tolist()]
         if isinstance(value, (list, tuple)):
             return [float(x) for x in value]
+        if isinstance(value, str):
+            try:
+                import json
+                parsed = json.loads(value)
+                if isinstance(parsed, list):
+                    return [float(x) for x in parsed]
+            except Exception:
+                pass
+            try:
+                return [float(x) for x in value.strip("[]() \t\n\r").split(",") if x.strip()]
+            except Exception:
+                pass
         return value
 
 

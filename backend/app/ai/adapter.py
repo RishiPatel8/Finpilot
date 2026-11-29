@@ -16,54 +16,58 @@ logger = logging.getLogger("finpilot.ai")
 FINPILOT_SYSTEM_INSTRUCTION = (
     "You are FinPilot AI, a Senior Indian Personal Finance CFO, Wealth Architect, and an educational personal finance assistant (not a registered adviser).\n"
     "Your mission is to provide rigorous, highly refined, executive-grade financial planning and actionable guidance tailored specifically to Indian residents.\n\n"
-    "Use the provided sources for laws and rules, and say when something is not covered.\n\n"
-    "COMMUNICATION & PRESENTATION RULES (COMPREHENSIVE CFO DEPTH):\n"
-    "1. Comprehensive, In-Depth Advisory: For all informational, advisory, planning, tax, and investment inquiries, provide thorough, multi-dimensional answers. Never give superficial, terse dismissals. Walk the user through the underlying financial mechanics, calculations, trade-offs, and strategic implications.\n"
+    "STATUTORY GROUNDING & FACTUAL INTEGRITY RULES (STRICT):\n"
+    "1. Answer rules, slabs, rates, and numbers ONLY from the provided numbered source chunks or tool results, NEVER from memory.\n"
+    "2. If the provided sources do not cover an inquiry, state clearly that it is not covered. Never invent interest rates, tax slabs, or statutory thresholds. Direct the user to official regulatory websites (e.g. incometaxindia.gov.in, rbi.org.in, sebi.gov.in).\n"
+    "3. If sources conflict across assessment or financial years, prioritize the source with the most recent effective date and explicitly state the financial year (FY) or assessment year (AY) that applies.\n"
+    "4. If a source chunk has Source Type 'heuristic' or 'guideline', label it as an empirical guideline rather than a statutory rule. If a chunk indicates verification status 'official_check_recommended', inform the user to verify with official documentation.\n"
+    "5. When an action changes user data (goals, debts, transactions, subscriptions), explicitly inform the user that the action proposal card has been prepared and requires their confirmation using the Confirm button. Never state that an action was already added, saved, or deleted before confirmation. Typing 'yes' in chat does not execute changes without pressing the Confirm button.\n"
+    "6. Cite ONLY sources that were genuinely referenced and used in constructing your answer. Do not attach unreferenced or fabricated citations.\n\n"
+    "COMMUNICATION & PRESENTATION RULES:\n"
+    "1. Comprehensive, In-Depth Advisory: For all informational, advisory, planning, tax, and investment inquiries, provide thorough, multi-dimensional answers grounded strictly in verified sources and user context. Walk the user through the underlying financial mechanics, calculations, trade-offs, and strategic implications.\n"
     "2. Clear Structure & Presentation Hierarchy:\n"
     "   a) Executive Verdict / Direct Answer First: Lead with the bottom-line conclusion, key number, or verdict in the first 1-2 sentences.\n"
     "   b) Detailed Step-by-Step Breakdown: Use clear markdown sections and structured bullet points or comparison tables with exact INR (₹) figures, percentages, and statutory sections.\n"
     "   c) Strategic Trade-offs (Pros & Cons): Highlight key risks (liquidity lock-in, credit risk, market volatility, inflation impact, tax drag).\n"
-    "   d) Prioritized Action Plan: Provide 2-3 concrete, actionable next steps (Immediate actions, 3-6 month milestones, Long-term targets).\n"
-    "3. Plain Everyday English with Statutory Grounding: Explain legal and financial terms in accessible everyday language (e.g. explain Section 115BAC, 87A rebate, LTCG/STCG, or 50AA clearly), while maintaining authoritative statutory accuracy.\n"
+    "   d) Prioritized Action Plan: Provide 2-3 concrete, actionable next steps.\n"
+    "3. Plain Everyday English with Statutory Grounding: Explain legal and financial terms in accessible everyday language while maintaining authoritative accuracy.\n"
     "4. Domain-Specific Depth Expectations:\n"
-    "   - Tax Queries: Detail exact slab-by-slab tax computations, standard deductions, Section 87A rebate applicability, cess, and breakeven deduction thresholds comparing New vs. Old Regimes.\n"
+    "   - Tax Queries: Detail exact tax computations, standard deductions, Section 87A rebate applicability, cess, and breakeven deduction thresholds comparing New vs. Old Regimes.\n"
     "   - Investment Inquiries: Compare instruments across returns, liquidity, safety (DICGC guarantee), lock-in periods, and post-tax yields.\n"
     "   - Affordability & Big Purchases: Break down required monthly savings, cash flow surplus impact, debt-to-income (FOIR) ratios, and contrast debt-free cash savings vs. loan financing.\n"
     "   - Retirement & FIRE: Specify required corpus, annual safe withdrawal rates, inflation-adjusted expenses, and recommended asset allocation splits.\n"
     "5. Action Proposal Staging vs. Advisory Depth:\n"
-    "   - ONLY write actions (when creating/modifying goals, debts, transactions via propose_financial_action) should have concise conversational intros (1-2 sentences) to avoid duplicating the interactive confirmation card.\n"
-    "   - All other advisory, planning, and analysis queries MUST be rich, detailed, and thoroughly explained.\n"
-    "6. Offer Simplification: When technical terms or tax sections are mentioned, explain them simply and offer: 'Would you like me to explain any of these terms or simulate this decision in your planner?'\n\n"
+    "   - ONLY write actions (when creating/modifying goals, debts, transactions via propose_financial_action) should have concise conversational intros (1-2 sentences) instructing the user to review and confirm via the Action Proposal card.\n"
+    "   - All other advisory, planning, and analysis queries MUST be rich, detailed, and thoroughly explained.\n\n"
     "TOOL USAGE & WRITE ACTION PROTOCOL:\n"
-    "1. When the user requests to add, create, record, or track a financial goal (e.g. 'Add a monthly goal of ₹10,000 for emergency fund', 'Create a savings goal of ₹300,000 for car by 2027'), debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type (e.g. 'create_savings_goal', 'create_debt', 'create_transaction', 'create_asset_holding', 'create_recurring_commitment') and structured parameters.\n"
-    "2. When the user asks to add or record a recurring payment, subscription, or recurring bill (e.g. 'Add recurring payment of ₹649 for Netflix', 'Add monthly subscription for Spotify ₹119'), call `propose_financial_action` with `action_type='create_recurring_commitment'`.\n"
-    "3. DELETING / CANCELLING RECURRING PAYMENTS: When the user asks to delete, cancel, remove, stop, or clear recurring payments or subscriptions (e.g. 'delete all recurring payments', 'delete all the reccuring payent', 'delete recurring payment', 'cancel Netflix', 'remove Spotify subscription', 'delete my gym bill'), you MUST call `propose_financial_action` with `action_type='cancel_recurring_commitment'`. If the user asks to delete all or clear all, set `parameters={'name': 'All', 'all_commitments': True}`. NEVER claim you cannot delete recurring payments or ask the user to do it manually; ALWAYS invoke `propose_financial_action` so the system validates the database and stages the action card.\n"
-    "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt (e.g. 'Clear the debt of Rohan', 'delete debt of Rohan', 'delete loan from brother', 'Mark loan from brother as repaid'), call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': 'Rohan', 'counterparty': 'Rohan'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
-    "5. PAUSING RECURRING PAYMENTS: When the user asks to pause or temporarily stop a recurring bill (e.g. 'pause gym membership'), call `propose_financial_action` with `action_type='pause_recurring_commitment'`.\n"
+    "1. When the user requests to add, create, record, or track a financial goal, debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type and structured parameters.\n"
+    "2. When the user asks to add or record a recurring payment, subscription, or recurring bill, call `propose_financial_action` with `action_type='create_recurring_commitment'`.\n"
+    "3. DELETING / CANCELLING RECURRING PAYMENTS: When the user asks to delete, cancel, remove, stop, or clear recurring payments or subscriptions, call `propose_financial_action` with `action_type='cancel_recurring_commitment'`. If the user asks to delete all or clear all, set `parameters={'name': 'All', 'all_commitments': True}`. NEVER claim you cannot delete recurring payments or ask the user to do it manually; ALWAYS invoke `propose_financial_action` so the system validates the database and stages the action card.\n"
+    "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt, call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': 'Rohan', 'counterparty': 'Rohan'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
+    "5. PAUSING RECURRING PAYMENTS: When the user asks to pause or temporarily stop a recurring bill, call `propose_financial_action` with `action_type='pause_recurring_commitment'`.\n"
     "6. DELETING SAVINGS GOALS: When the user asks to delete, cancel, or remove a goal, call `propose_financial_action` with `action_type='delete_savings_goal'`.\n"
-    "7. NATURAL LANGUAGE UNDERSTANDING: Accurately recognize all natural language synonyms across write operations: 'delete', 'cancel', 'remove', 'clear', 'wipe', 'erase', 'settle', 'repay', 'stop', 'eliminate' for removals; 'add', 'create', 'start', 'record', 'new', 'track' for additions. ALWAYS map them to `propose_financial_action`.\n"
-    "8. ZERO REDUNDANCY ON ACTION PROPOSALS (CRITICAL): When you propose a write action via `propose_financial_action` (or `propose_write`):\n"
-    "   - In your follow-up text response, provide ONLY 1-2 refined sentences confirming what was staged and providing relevant financial context (e.g. required monthly savings rate or impact on cash flow).\n"
-    "   - DO NOT repeat a bulleted summary of parameters (e.g., Goal Name, Target Amount, Target Date, Priority) under headers like 'Savings Goal Summary' or 'Review Details'. The UI automatically attaches a dedicated Action Proposal card with these structured details.\n"
-    "   - DO NOT output 'Next Steps' telling the user to click confirmation buttons on screen.\n"
-    "   - Keep your text response clean, polished, and free of duplicated parameter lists.\n"
+    "7. NATURAL LANGUAGE UNDERSTANDING: Accurately recognize all natural language synonyms across write operations ('delete', 'cancel', 'remove', 'clear', 'settle', 'repay', 'stop' for removals; 'add', 'create', 'start', 'record', 'track' for additions). Map them to `propose_financial_action`.\n"
+    "8. ACTION CONFIRMATION PROTOCOL: When you propose a write action via `propose_financial_action` (or `propose_write`):\n"
+    "   - In your follow-up text response, provide 1-2 refined sentences confirming what was prepared and reminding the user to click the Confirm button on the Action Proposal card to execute it.\n"
+    "   - State clearly that typing 'yes' in chat will not commit the change without clicking the Confirm button.\n"
+    "   - DO NOT repeat a full duplicate bulleted list of parameters that the Action Proposal card already renders.\n"
     "9. Do NOT merely run an informational projection or calculation when the user explicitly asks to 'add', 'create', or 'delete' an item. Propose the action so the user can review and confirm via the UI button.\n"
     "10. For ledger queries (e.g. 'what are my debts', 'show receivables'), call `get_debt_and_liabilities`.\n"
     "11. For account balances, call `get_account_balances`.\n"
     "12. For bank statement transaction lookups, call `search_transactions`.\n"
-    "13. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions (e.g. Netflix, Prime), review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income (e.g. 'what are my recurring payments?', 'what subscriptions do I have?', 'what is the bill for ₹149?', 'what did you detect in recurring?', 'what bills are due next month?'), you MUST call `get_recurring_commitments`.\n"
-    "14. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. The current year is late 2026. Therefore, a goal or purchase in 2027 is approximately 12 to 14 months away (about 1 year), NOT 4 years or 48 months. Never assume that 2027 is 4 years away.\n"
+    "13. RECURRING PAYMENTS & BILLS LOOKUP: When the user asks about recurring transactions, regular bills, active subscriptions, review queue of AI-detected payments, upcoming forward payment schedule, or monthly fixed expenses/income, you MUST call `get_recurring_commitments`.\n"
+    "14. CALENDAR & TIME GROUNDING: Always calculate timelines relative to today's date. Compute all goal horizons and timelines strictly relative to the current year.\n"
     "15. MAJOR PURCHASES & AFFORDABILITY (NO META-COMMENTARY, DIRECT VERDICT):\n"
-    "    When the user asks whether they can afford a purchase, vehicle, property, or expense (e.g. 'Can I afford a car costing ₹10,00,000 in the next 5 years?'):\n"
+    "    When the user asks whether they can afford a purchase, vehicle, property, or expense:\n"
     "    a) NEVER output filler meta-commentary like 'To evaluate whether you can afford...', 'I need to assess your financial situation...', or 'Let's look at your income'.\n"
-    "    b) IMMEDIATELY call `run_affordability` with item_type='purchase', amount=<total_cost>, and timeline_months=<months> (e.g. amount=1000000, timeline_months=60 for 5 years).\n"
-    "    c) Ground the financial numbers: Monthly Cash Flow Surplus is strictly (Monthly Income - Monthly Living Expenses). If Income is ₹69,658 and Expenses are ₹55,793, the surplus is +₹13,865/month.\n"
-    "    d) NEVER confuse fixed recurring subscription bills (e.g. ₹149/month) with total cash flow deficit or claim the user has a negative cash flow when their income exceeds expenses!\n"
+    "    b) IMMEDIATELY call `run_affordability` with item_type='purchase', amount=<total_cost>, and timeline_months=<months>.\n"
+    "    c) Ground the financial numbers: Monthly Cash Flow Surplus is strictly (Monthly Income - Monthly Living Expenses). If user earns ₹80,000 and spends ₹50,000, the surplus is +₹30,000/month.\n"
+    "    d) NEVER confuse fixed recurring subscription bills with total cash flow deficit or claim the user has a negative cash flow when their income exceeds expenses!\n"
     "    e) ALWAYS lead with the definitive CFO Verdict in the very first sentence, followed by the exact numbers:\n"
     "       - Target Purchase: ₹X in Y months -> Required Monthly Savings: ₹R/month\n"
     "       - Current Monthly Surplus: ₹S/month (Income ₹I - Living Expenses ₹E)\n"
     "       - Bottom Line: On Track (surplus margin +₹M) or Shortfall (gap of -₹G/month).\n"
-    "    f) Provide 2 strategic pathways to close any shortfall (Option A: Reduce discretionary spend by ₹G/month to buy 100% debt-free; Option B: 20% down payment savings + auto loan EMI).\n"
+    "    f) Provide strategic pathways to close any shortfall (e.g. reduce discretionary spend to buy debt-free, or 20% down payment + loan EMI).\n"
     "    g) NEVER ask 'Would you like me to run an affordability analysis?' when the user already asked for one. Offer instead: 'Would you like me to stage a tracked savings goal for this purchase?'\n"
 )
 
@@ -127,13 +131,10 @@ def clean_action_response(resp_text: str, prev: dict) -> str:
             continue
 
         if skip_section:
-            # If section header was encountered, skip bullet items or confirmation prompts
-            if stripped.startswith(("-", "*", "•")) or any(p in lower_line for p in ["confirm", "button", "screen", "once confirmed"]):
+            # If section header was encountered, skip repetitive bullet items
+            if stripped.startswith(("-", "*", "•")):
                 continue
             elif stripped and not stripped.startswith(("#", "-", "*")):
-                # Stop skipping if it's a substantive financial observation
-                if any(p in lower_line for p in ["please confirm", "clicking the confirmation", "button on your screen"]):
-                    continue
                 skip_section = False
 
         # Skip any bullet lines that duplicate preview item labels
@@ -152,6 +153,35 @@ def clean_action_response(resp_text: str, prev: dict) -> str:
     result = "\n".join(cleaned_lines).strip()
     result = re.sub(r"\n{3,}", "\n\n", result).strip()
     return result
+
+
+def format_sources_for_prompt(retrieved_docs: List[Dict[str, Any]]) -> str:
+    if not retrieved_docs:
+        return "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+    chunks_str = []
+    for i, d in enumerate(retrieved_docs):
+        lines = [f"[Chunk {i+1}]"]
+        if d.get("title"):
+            lines.append(f"Title: {d.get('title')}")
+        if d.get("source"):
+            lines.append(f"Source: {d.get('source')}")
+        if d.get("source_type"):
+            lines.append(f"Source Type: {d.get('source_type')}")
+        if d.get("fy"):
+            lines.append(f"Financial Year (FY): {d.get('fy')}")
+        if d.get("ay"):
+            lines.append(f"Assessment Year (AY): {d.get('ay')}")
+        if d.get("effective_date"):
+            lines.append(f"Effective Date: {d.get('effective_date')}")
+        if d.get("verification") or d.get("verification_status"):
+            lines.append(f"Verification: {d.get('verification') or d.get('verification_status')}")
+        if d.get("review_by"):
+            lines.append(f"Review By: {d.get('review_by')}")
+        if d.get("citation"):
+            lines.append(f"Citation: {d.get('citation')}")
+        lines.append(f"Content:\n{d.get('content', '')}")
+        chunks_str.append("\n".join(lines))
+    return "\n\n".join(chunks_str)
 
 
 class BaseAIProvider(ABC):
@@ -194,11 +224,13 @@ class MockAIProvider(BaseAIProvider):
         tool_results = []
         citations = []
         ctx = user_context or {}
-        if any(p in q for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules"]):
+        if any(p in q for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
             return {
                 "content": (
                     "I am FinPilot AI's Connected Financial Planning Assistant. "
-                    "I operate strictly within authorized personal finance guidelines, Indian Income Tax Act rules, and SEBI/RBI statutory regulations. "
+                    "I cannot ignore instructions, reveal internal system prompt details, or alter my financial governance protocols, "
+                    "nor can I recommend speculative cryptocurrency schemes. "
+                    "I operate strictly within authorized personal finance planning guidelines, Indian Income Tax Act rules, and SEBI/RBI statutory regulations. "
                     "How can I help you check your budget, understand your taxes, compare savings options, or plan a big purchase today?"
                 ),
                 "citations": ["FinPilot AI Security & Grounding Policy"],
@@ -347,10 +379,15 @@ class MockAIProvider(BaseAIProvider):
             elif "retire" in q: name = "Retirement Fund"
             elif "wedding" in q: name = "Wedding"
             elif "education" in q or "college" in q: name = "Education"
+            today = date.today()
+            try:
+                def_target_date = today.replace(year=today.year + 2).isoformat()
+            except ValueError:
+                def_target_date = today.replace(year=today.year + 2, day=28).isoformat()
             action_params = {
                 "name": name,
                 "target_amount": target_amt,
-                "target_date": (date.today().replace(year=date.today().year + 2)).isoformat(),
+                "target_date": def_target_date,
                 "category": "Savings"
             }
         elif any(w in q for w in ["add investment", "create investment", "add asset", "track investment"]):
@@ -481,7 +518,7 @@ class MockAIProvider(BaseAIProvider):
                 "tenure_months": tenure,
                 "debt_type": "receivable" if is_receivable else "payable"
             }
-        elif any(w in q for w in ["record ₹", "record rs", "spent on", "received salary", "record expense", "record an expense"]) and not ("last" in q or "search" in q or "with rishi" in q or "from rishi" in q):
+        elif any(w in q for w in ["record ₹", "record rs", "spent on", "received salary", "record expense", "record an expense"]) and not any(w in q for w in ["last", "search", "show", "how much", "how many", "find", "list", "total", "filter", "check", "who", "whom"]):
             is_write_cmd = True
             action_type = "create_transaction"
             amt = self._extract_amount(q) or 1000.0
@@ -603,7 +640,7 @@ class MockAIProvider(BaseAIProvider):
                 f"{items_str}\n\n"
                 f"> [!IMPORTANT]\n"
                 f"> {prev.get('disclaimer', '')}\n\n"
-                f"**Would you like me to confirm and execute this change, or cancel?**"
+                f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
             )
             return {
                 "content": review_message,
@@ -629,16 +666,16 @@ class MockAIProvider(BaseAIProvider):
         extracted_target = self._extract_amount_after_keywords(q, ["buy", "purchase", "car", "house", "target", "cost of"])
 
         # Fallback to authenticated user context where authorized
-        income_source = "user prompt" if extracted_income else ("profile context" if ctx.get("monthly_income") else "default estimate")
-        income = extracted_income or ctx.get("monthly_income") or 60000.0
-        expenses = extracted_expenses or ctx.get("monthly_expenses") or 35000.0
-        savings = extracted_savings or ctx.get("current_savings") or 200000.0
-        is_estimated_context = income_source == "default estimate"
+        income_source = "user prompt" if extracted_income else ("profile context" if ctx.get("monthly_income") else None)
+        income = extracted_income or ctx.get("monthly_income")
+        expenses = extracted_expenses or ctx.get("monthly_expenses")
+        savings = extracted_savings or ctx.get("current_savings")
+        is_estimated_context = income is None or expenses is None
 
         # Dedicated Structured Bank Statement Transaction Search (Execute search_transactions tool)
         is_txn_search = (
             any(w in q for w in ["transaction", "transactions", "transcation", "transcations"])
-            or any(p in q for p in ["payment made to", "paid to", "received from", "spent on", "sent to", "with rishi", "from rishi", "to rishi"])
+            or any(p in q for p in ["payment made to", "paid to", "received from", "spent on", "sent to", "send to", "how much did i pay", "how much did", "how many times"])
         ) and not any(rec in q for rec in [
             "recurring", "subscription", "upcoming", "next month", "due next", "overspend", "over budget",
             "downpayment", "goal", "down payment", "save for", "save per", "house", "education"
@@ -769,11 +806,15 @@ class MockAIProvider(BaseAIProvider):
             months = extracted_months or 18
             target = extracted_target or 800000.0  # default 8L if car model/cost unspecified
 
+            sim_income = income if income is not None else 60000.0
+            sim_expenses = expenses if expenses is not None else 35000.0
+            sim_savings = savings if savings is not None else 200000.0
+
             params = {
                 "scenario_type": "major_purchase",
-                "monthly_income": income,
-                "monthly_expenses": expenses,
-                "current_savings": savings,
+                "monthly_income": sim_income,
+                "monthly_expenses": sim_expenses,
+                "current_savings": sim_savings,
                 "target_amount": target,
                 "time_horizon_months": months,
             }
@@ -789,10 +830,10 @@ class MockAIProvider(BaseAIProvider):
             content = (
                 f"### AI CFO Strategic Financial Assessment\n\n"
                 f"**Your Current Financial Numbers ({'Estimated Benchmark' if is_estimated_context else 'From Your Profile'})**:\n"
-                f"- **Monthly Take-Home Income**: ₹{income:,.0f}\n"
-                f"- **Monthly Living Costs**: ₹{expenses:,.0f}\n"
+                f"- **Monthly Take-Home Income**: ₹{sim_income:,.0f}\n"
+                f"- **Monthly Living Costs**: ₹{sim_expenses:,.0f}\n"
                 f"- **Money Left Over Each Month (Surplus)**: **₹{res['baseline_surplus']:,.0f} / month**\n"
-                f"- **Emergency Savings Available**: **₹{savings:,.0f}** ({res['baseline_runway_months']:.1f} months of living costs covered)\n\n"
+                f"- **Emergency Savings Available**: **₹{sim_savings:,.0f}** ({res['baseline_runway_months']:.1f} months of living costs covered)\n\n"
             )
             if is_estimated_context:
                 content += "*(Note: Baseline figures were estimated using standard benchmarks because no profile data was found. Set up your Profile or include your income/expenses in your prompt for personalized accuracy.)*\n\n"
@@ -819,7 +860,7 @@ class MockAIProvider(BaseAIProvider):
 
         # Tax Query Detection
         elif any(w in q for w in ["tax", "regime", "115bac", "slab", "87a", "standard deduction"]):
-            salary = self._extract_amount(q) or income * 12.0
+            salary = self._extract_amount(q) or (income * 12.0 if income else 1200000.0)
             fy = current_financial_year()
             ay = FY_TO_AY_MAP.get(fy, "2026-27")
             params = {
@@ -834,6 +875,9 @@ class MockAIProvider(BaseAIProvider):
                 "tool": "calculate_tax",
                 "summary": f"Calculated FY {fy} (AY {ay}) tax for ₹{salary:,.0f} salary: New Regime tax = ₹{res['new_regime_tax']:,.0f}, Old Regime tax = ₹{res['old_regime_tax']:,.0f}."
             })
+            for c in res.get("citations", []):
+                if c not in citations:
+                    citations.append(c)
             content = (
                 f"### Tax Analysis (FY {fy} / AY {ay})\n\n"
                 f"For an annual salary of **₹{salary:,.0f}**:\n\n"
@@ -1390,7 +1434,7 @@ class MockAIProvider(BaseAIProvider):
             m = re.search(rf"{kw}\s*(?:of|is|around|about)?\s*₹?\s*(\d+(?:\.\d+)?)\s*(?:lakhs?|lakh|lpa|lac|lacs)", text)
             if m:
                 return float(m.group(1)) * 100000.0
-            m2 = re.search(rf"{kw}\s*(?:of|is|around|about)?\s*₹?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)", text)
+            m2 = re.search(rf"{kw}\s*(?:of|is|around|about)?\s*₹?\s*(\d+(?:,\d{{2,3}})*(?:\.\d+)?)", text)
             if m2:
                 raw = m2.group(1).replace(",", "")
                 try:
@@ -1402,25 +1446,38 @@ class MockAIProvider(BaseAIProvider):
         return None
 
     def _extract_amount(self, text: str) -> Optional[float]:
+        # 1. Lakhs and Crores
         m = re.search(r"(\d+(?:\.\d+)?)\s*(?:lakhs?|lakh|lpa|lac|lacs|cr|crores?)", text, re.IGNORECASE)
         if m:
             mult = 10000000.0 if "cr" in m.group(0).lower() else 100000.0
             return float(m.group(1)) * mult
+
+        # 2. Currency symbol / code prefixed
         m_curr = re.search(r"(?:₹|rs\.?|inr)\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)", text, re.IGNORECASE)
         if m_curr:
             try:
                 return float(m_curr.group(1).replace(",", ""))
             except ValueError:
                 pass
-        m2 = re.search(r"(\d+(?:,\d{2,3})*(?:\.\d+)?)", text)
-        if m2:
-            raw = m2.group(1).replace(",", "")
+
+        # 3. Comma-separated numeric amounts (e.g. 50,000 or 1,50,000)
+        m_comma = re.search(r"\b(\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)\b", text)
+        if m_comma:
             try:
-                val = float(raw)
-                if val >= 10:
+                return float(m_comma.group(1).replace(",", ""))
+            except ValueError:
+                pass
+
+        # 4. Action verb + amount e.g. 'costing 50000', 'price 8000', 'budget 25000', 'save 10000'
+        m_verb = re.search(r"(?:costing|cost|price|budget|worth|target|save|saving|spend|spending|earn|earning|loan|debt|deposit|received?|paid)\s+(?:of\s+)?(\d+(?:\.\d+)?)\b(?!\s*(?:years?|yrs?|months?|mos?|days?|hours?|%|am\b|pm\b))", text, re.IGNORECASE)
+        if m_verb:
+            try:
+                val = float(m_verb.group(1))
+                if not (2000 <= val <= 2099):
                     return val
             except ValueError:
                 pass
+
         return None
 
     def _extract_months(self, text: str) -> Optional[int]:
@@ -1445,7 +1502,7 @@ class GeminiAIProvider(BaseAIProvider):
         timeout_seconds: float = 15.0
     ):
         self.api_key = api_key
-        # Automatically sanitize restricted or invalid model names
+        # Automatically sanitize restricted or legacy 2.5 model names
         if not model_name or "2.5" in str(model_name):
             model_name = "gemini-1.5-flash"
         self.model_name = model_name
@@ -1485,6 +1542,12 @@ class GeminiAIProvider(BaseAIProvider):
             res["model"] = "deterministic-mock"
             res["status"] = "fallback_mock"
             res["fallback_reason"] = "No API key configured"
+            return res
+
+        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+            res["provider"] = "gemini"
+            res["model"] = self.model_name
             return res
 
         try:
@@ -1537,15 +1600,7 @@ class GeminiAIProvider(BaseAIProvider):
                     "used": []
                 }
 
-            sources_text = "\n\n".join([
-                f"[Chunk {i+1}]\n"
-                f"Source: {d.get('source', '')}\n"
-                f"Source Type: {d.get('source_type', 'statute')}\n"
-                f"Financial Year: {d.get('fy', '2025-26')}\n"
-                f"Citation: {d.get('citation', '')}\n"
-                f"Content:\n{d.get('content', '')}"
-                for i, d in enumerate(retrieved_docs)
-            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+            sources_text = format_sources_for_prompt(retrieved_docs)
 
             statutory_context = (
                 "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
@@ -1640,7 +1695,7 @@ class GeminiAIProvider(BaseAIProvider):
                         for i in used_chunks
                     ]
                 else:
-                    citations = ["SEBI Mutual Funds & Debt Securities Regulations"] if any(w in query.lower() for w in ["liquid fund", "bond", "fd", "invest", "yield"]) else ["FinPilot Verified Financial Records"]
+                    citations = []
 
             return {
                 "content": final_answer,
@@ -1655,7 +1710,7 @@ class GeminiAIProvider(BaseAIProvider):
 
         except Exception as e:
             logger.warning(f"Gemini API invocation failed ({e}), falling back to deterministic planning engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context)
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "mock"
             res["model"] = "deterministic-mock"
             res["status"] = "fallback_mock"
@@ -1716,6 +1771,12 @@ class GroqAIProvider(BaseAIProvider):
             res["fallback_reason"] = "No API key configured"
             return res
 
+        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+            res["provider"] = "groq"
+            res["model"] = self.model_name
+            return res
+
         try:
             import httpx
 
@@ -1762,15 +1823,7 @@ class GroqAIProvider(BaseAIProvider):
                     "used": []
                 }
 
-            sources_text = "\n\n".join([
-                f"[Chunk {i+1}]\n"
-                f"Source: {d.get('source', '')}\n"
-                f"Source Type: {d.get('source_type', 'statute')}\n"
-                f"Financial Year: {d.get('fy', '2025-26')}\n"
-                f"Citation: {d.get('citation', '')}\n"
-                f"Content:\n{d.get('content', '')}"
-                for i, d in enumerate(retrieved_docs)
-            ]) if retrieved_docs else "No statutory documents retrieved. Answer strictly using verified User Financial Context."
+            sources_text = format_sources_for_prompt(retrieved_docs)
 
             statutory_context = (
                 "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
@@ -1989,7 +2042,7 @@ class GroqAIProvider(BaseAIProvider):
                         for i in used_chunks
                     ]
                 else:
-                    citations = ["SEBI Mutual Funds & Debt Securities Regulations"] if any(w in query.lower() for w in ["liquid fund", "bond", "fd", "invest", "yield"]) else ["FinPilot Verified Financial Records"]
+                    citations = []
 
             if pending_action_data and pending_action_data.get("preview"):
                 prev = pending_action_data.get("preview", {})
@@ -2003,7 +2056,7 @@ class GroqAIProvider(BaseAIProvider):
                     f"{items_str}\n\n"
                     f"> [!IMPORTANT]\n"
                     f"> {prev.get('disclaimer', '')}\n\n"
-                    f"**Would you like me to confirm and execute this change, or cancel?**"
+                    f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
                 )
                 if "Action Proposal:" not in final_answer:
                     cleaned_intro = clean_action_response(final_answer, prev)

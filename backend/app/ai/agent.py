@@ -185,7 +185,7 @@ class FinancialAgent:
                         f"{items_str}\n\n"
                         f"> [!IMPORTANT]\n"
                         f"> {prev.get('disclaimer', '')}\n\n"
-                        f"**Would you like me to confirm and execute this change, or cancel?**"
+                        f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
                     )
 
                     return {
@@ -226,16 +226,16 @@ class FinancialAgent:
                     if (h.get("role") or h.get("sender")) == "assistant":
                         last_asst_content = h.get("content", "")
                         break
-                is_prior_action_proposal = ("Action Proposal:" in last_asst_content or "confirm and execute this change" in last_asst_content)
+                is_prior_action_proposal = ("Action Proposal:" in last_asst_content or "confirm and execute this change" in last_asst_content or "awaiting your confirmation" in last_asst_content)
 
-                informal_affirmations = ["ok", "okay", "sure", "yep", "yeah"]
+                informal_affirmations = ["ok", "okay", "sure", "yep", "yeah", "yes", "y"]
                 if (not recent_history or is_prior_action_proposal) and any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in informal_affirmations) and not any(re.search(rf"\b{re.escape(w)}\b", msg_lower) for w in ["confirm", "execute", "approve"]):
                     return {
                         "content": (
                             "⚠️ **Button Confirmation Required**\n\n"
                             "To prevent unintended modifications to your financial records, FinPilot requires all write actions "
                             "to be confirmed via the explicit **Confirm & Execute** button on the proposed action card above.\n\n"
-                            "Typing conversational phrases like *'ok'* or *'sure'* does not authorize database modifications."
+                            "Typing conversational phrases like *'yes'*, *'ok'*, or *'sure'* does not authorize database modifications. Please click the **Confirm** button on the proposal card to execute this action, or click Cancel."
                         ),
                         "citations": ["FinPilot Safe Financial Execution Protocol"],
                         "tool_invocations": [{
