@@ -672,16 +672,63 @@ class MockAIProvider(BaseAIProvider):
         savings = extracted_savings or ctx.get("current_savings")
         is_estimated_context = income is None or expenses is None
 
+        # Dedicated Spending Summary & Aggregates (Execute get_spending_summary tool)
+        is_spending_summary = (
+            any(p in q for p in ["spending summary", "how much did i spend", "how much spent", "total spent", "total spending", "spend in", "spending in", "biggest spending day", "most expensive day", "how much i spent", "how much did we spend", "how much was spent"])
+            and not any(p in q for p in ["payment made to", "paid to", "received from", "sent to", "with rohan", "with rishi"])
+        )
+        if is_spending_summary:
+            month_map = {
+                "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+                "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+                "august": 8, "aug": 8, "september": 9, "sep": 9, "october": 10, "oct": 10,
+                "november": 11, "nov": 11, "december": 12, "dec": 12
+            }
+            sel_month = None
+            for m_name, m_num in month_map.items():
+                if re.search(rf"\b{m_name}\b", q):
+                    sel_month = m_num
+                    break
+            m_yr = re.search(r"\b(202[0-9])\b", q)
+            sel_year = int(m_yr.group(1)) if m_yr else (2026 if sel_month else None)
+
+            tool_args = {"month": sel_month, "year": sel_year}
+            res_tool = execute_core_tool("get_spending_summary", tool_args, user=user, db=db, user_context=ctx)
+            tool_results.append({
+                "tool": "get_spending_summary",
+                "summary": f"Executed get_spending_summary(month={sel_month}, year={sel_year}). Total debits: Rs {res_tool.get('total_debits', 0):,.2f}."
+            })
+            citations.append("FinPilot Authoritative Statement Relational Ledger")
+
+            tot_deb = res_tool.get("total_debits", 0.0)
+            deb_cnt = res_tool.get("debit_transactions_count", 0)
+            tot_cred = res_tool.get("total_credits", 0.0)
+            cred_cnt = res_tool.get("credit_transactions_count", 0)
+            big_day = res_tool.get("biggest_spending_day")
+            big_day_str = f"**{big_day['date']}** with **₹{big_day['amount']:,.2f}** of debits" if big_day else "N/A"
+
+            content = (
+                f"### Spending & Cash Flow Summary ({res_tool.get('period', 'Statement Period')})\n\n"
+                f"- **Total Spending (Debits)**: **₹{tot_deb:,.2f}** across **{deb_cnt}** debit transactions\n"
+                f"- **Total Income (Credits)**: **₹{tot_cred:,.2f}** across **{cred_cnt}** credit transactions\n"
+                f"- **Biggest Spending Day**: {big_day_str}\n\n"
+            )
+            cats = res_tool.get("categories_breakdown", [])
+            if cats:
+                content += "**Top Spending Categories**:\n"
+                for c in cats[:5]:
+                    content += f"- **{c['category']}**: ₹{c['amount']:,.2f} ({c.get('percentage', 0)}%)\n"
+
         # Dedicated Structured Bank Statement Transaction Search (Execute search_transactions tool)
-        is_txn_search = (
+        elif (
             any(w in q for w in ["transaction", "transactions", "transcation", "transcations"])
             or any(p in q for p in ["payment made to", "paid to", "received from", "spent on", "sent to", "send to", "how much did i pay", "how much did", "how many times"])
         ) and not any(rec in q for rec in [
             "recurring", "subscription", "upcoming", "next month", "due next", "overspend", "over budget",
-            "downpayment", "goal", "down payment", "save for", "save per", "house", "education"
-        ])
-
-        if is_txn_search:
+            "downpayment", "goal", "down payment", "save for", "save per", "house", "education",
+            "spending summary", "biggest spending day", "spend in", "spending in", "total spend"
+        ]):
+            is_txn_search = True
             direction = "both"
             if any(w in q for w in ["received from", "received by", "income", "credit", "credited"]):
                 direction = "credit"
