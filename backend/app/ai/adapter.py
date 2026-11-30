@@ -1564,18 +1564,19 @@ class GeminiAIProvider(BaseAIProvider):
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gemini-3.5-flash-lite",
+        model_name: str = "gemini-1.5-flash",
         timeout_seconds: float = 15.0
     ):
         self.api_key = api_key
-        if not model_name or any(old in str(model_name) for old in ["1.5", "2.0", "2.5"]):
-            model_name = "gemini-3.5-flash-lite"
+        # Automatically sanitize restricted or legacy 2.5 model names
+        if not model_name or "2.5" in str(model_name):
+            model_name = "gemini-1.5-flash"
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self.fallback = MockAIProvider()
 
     def get_status(self) -> Dict[str, Any]:
-        display_model = self.model_name
+        display_model = "gemini-1.5-flash" if "2.5" in str(self.model_name) else self.model_name
         if not self.api_key:
             return {
                 "provider": "gemini",
