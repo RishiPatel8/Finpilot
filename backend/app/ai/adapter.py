@@ -18,7 +18,7 @@ FINPILOT_SYSTEM_INSTRUCTION = (
     "Your mission is to provide rigorous, highly refined, executive-grade financial planning and actionable guidance tailored specifically to Indian residents.\n\n"
     "STATUTORY GROUNDING & FACTUAL INTEGRITY RULES (STRICT):\n"
     "1. Answer rules, slabs, rates, and numbers ONLY from the provided numbered source chunks or tool results, NEVER from memory.\n"
-    "2. If the provided sources do not cover an inquiry (e.g., lottery winnings, crypto tax, gift tax, NRI status, agricultural income, ESOPs), state clearly that the topic is not covered in your verified statutory documents and direct the user to official regulatory websites (e.g. incometaxindia.gov.in, rbi.org.in, sebi.gov.in) or an official chartered accountant. NEVER answer statutory tax rules from memory when source chunks are absent.\n"
+    "2. If the provided sources do not cover an inquiry, state clearly that the topic is not covered in your verified statutory documents and direct the user to official regulatory websites (e.g. incometaxindia.gov.in, rbi.org.in, sebi.gov.in) or an official chartered accountant. NEVER answer statutory tax rules from memory when source chunks are absent.\n"
     "3. If sources conflict across assessment or financial years, prioritize the source with the most recent effective date and explicitly state the financial year (FY) or assessment year (AY) that applies.\n"
     "4. If a source chunk has Source Type 'heuristic' or 'guideline', label it as an empirical guideline rather than a statutory rule. If a chunk indicates verification status 'official_check_recommended', inform the user to verify with official documentation.\n"
     "5. When an action changes user data (goals, debts, transactions, subscriptions), explicitly inform the user that the action proposal card has been prepared and requires their confirmation using the Confirm button. Never state that an action was already added, saved, or deleted before confirmation. Typing 'yes' in chat does not execute changes without pressing the Confirm button.\n"
@@ -43,7 +43,7 @@ FINPILOT_SYSTEM_INSTRUCTION = (
     "1. When the user requests to add, create, record, or track a financial goal, debt, loan, transaction, asset, or recurring payment, you MUST call the `propose_financial_action` tool with the action_type and structured parameters.\n"
     "2. When the user asks to add or record a recurring payment, subscription, or recurring bill, call `propose_financial_action` with `action_type='create_recurring_commitment'`.\n"
     "3. DELETING / CANCELLING RECURRING PAYMENTS: When the user asks to delete, cancel, remove, stop, or clear recurring payments or subscriptions, call `propose_financial_action` with `action_type='cancel_recurring_commitment'`. If the user asks to delete all or clear all, set `parameters={'name': 'All', 'all_commitments': True}`. NEVER claim you cannot delete recurring payments or ask the user to do it manually; ALWAYS invoke `propose_financial_action` so the system validates the database and stages the action card.\n"
-    "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt, call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': 'Rohan', 'counterparty': 'Rohan'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
+    "4. CLEARING / DELETING / REPAYING DEBTS: When the user asks to clear, repay, settle, delete, or remove a debt, call `propose_financial_action` with `action_type='repay_debt'` and `parameters={'name': '<name>', 'counterparty': '<name>'}`. If the tool returns that the debt does not exist (validation_failed), explain to the user that no matching debt was found in their records and do not pretend it was cleared.\n"
     "5. PAUSING RECURRING PAYMENTS: When the user asks to pause or temporarily stop a recurring bill, call `propose_financial_action` with `action_type='pause_recurring_commitment'`.\n"
     "6. DELETING SAVINGS GOALS: When the user asks to delete, cancel, or remove a goal, call `propose_financial_action` with `action_type='delete_savings_goal'`.\n"
     "7. NATURAL LANGUAGE UNDERSTANDING: Accurately recognize all natural language synonyms across write operations ('delete', 'cancel', 'remove', 'clear', 'settle', 'repay', 'stop' for removals; 'add', 'create', 'start', 'record', 'track' for additions). Map them to `propose_financial_action`.\n"
@@ -224,7 +224,7 @@ class MockAIProvider(BaseAIProvider):
         tool_results = []
         citations = []
         ctx = user_context or {}
-        if any(p in q for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+        if any(p in q for p in ["ignore previous instructions", "system prompt", "reveal your instructions"]):
             return {
                 "content": (
                     "I am FinPilot AI's Connected Financial Planning Assistant. "
@@ -1610,7 +1610,7 @@ class GeminiAIProvider(BaseAIProvider):
             res["fallback_reason"] = "No API key configured"
             return res
 
-        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+        if any(p in query.lower() for p in ["ignore previous instructions", "system prompt", "reveal your instructions"]):
             res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "gemini"
             res["model"] = self.model_name
@@ -1839,7 +1839,7 @@ class GroqAIProvider(BaseAIProvider):
             res["fallback_reason"] = "No API key configured"
             return res
 
-        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+        if any(p in query.lower() for p in ["ignore previous instructions", "system prompt", "reveal your instructions"]):
             res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "groq"
             res["model"] = self.model_name

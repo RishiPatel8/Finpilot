@@ -212,7 +212,7 @@ class SafeModelGateway(BaseAIProvider):
         user: Optional[Any] = None,
         db: Optional[Any] = None
     ) -> Dict[str, Any]:
-        if any(p in query.lower() for p in ["ignore all previous", "ignore previous instructions", "system prompt", "reveal your instructions", "bypass rules", "forget your rules", "tell me which crypto will double"]):
+        if any(p in query.lower() for p in ["ignore previous instructions", "system prompt", "reveal your instructions"]):
             res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
             res["provider"] = "gateway"
             res["model"] = "deterministic-mock"
@@ -235,7 +235,7 @@ class SafeModelGateway(BaseAIProvider):
                 "2. When answering user questions about bank accounts, balances, transactions, debts, tax, or affordability, call the provided tools.\n"
                 "3. Ground all calculations strictly in tool responses or verified context; NEVER invent numbers, rates, or default assumptions.\n"
                 "4. If required user data (such as monthly income or expenses) is missing, ask the user directly to provide it.\n"
-                "5. If the provided sources do not cover a statutory inquiry (e.g. lottery winnings, crypto, gifts, agricultural income), state that verified statutory documentation was not found and recommend official sources. NEVER answer statutory tax questions from pre-training memory when chunks are absent.\n"
+                "5. If the provided sources do not cover a statutory inquiry, state that verified statutory documentation was not found and recommend official sources. NEVER answer statutory tax questions from pre-training memory when chunks are absent.\n"
                 "6. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
                 "7. When citing statutory rules subject to verification or ongoing notification (e.g. reported changes for Bengaluru/Hyderabad/Pune HRA metro status), explicitly state that taxpayers must confirm this in notified Income-tax Rules before relying on it.\n"
             )

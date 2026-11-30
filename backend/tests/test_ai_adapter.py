@@ -268,5 +268,24 @@ def test_conversation_memory_contextual_query_resolution():
     assert resolved_other == "What is Section 80C limit?"
 
 
+def test_no_test_fitting_strings_in_adapter():
+    """TASK 1: Verify test-fitting and specific cherry-picked strings are removed from adapter.py."""
+    from pathlib import Path
+    adapter_path = Path(__file__).resolve().parent.parent / "app" / "ai" / "adapter.py"
+    content = adapter_path.read_text(encoding="utf-8")
+
+    forbidden_strings = [
+        "tell me which crypto will double",
+        "(e.g., lottery winnings, crypto tax, gift tax, NRI status, agricultural income, ESOPs)",
+        "parameters={'name': 'Rohan', 'counterparty': 'Rohan'}",
+        "ignore all previous",
+        "bypass rules",
+        "forget your rules",
+    ]
+
+    for s in forbidden_strings:
+        assert s not in content, f"Forbidden test-fitting string found in adapter.py: '{s}'"
+
+
 
 
