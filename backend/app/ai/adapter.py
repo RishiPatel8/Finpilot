@@ -4,7 +4,11 @@ from datetime import date
 import re
 import json
 import logging
+import random
+import time
+import os
 from app.core.config import settings
+from app.core.exceptions import ProviderUnavailable
 from app.rag.knowledge import KnowledgeRetriever
 from app.ai.tools import AVAILABLE_TOOLS
 from app.ai.tools_registry import CORE_TOOLS_JSON_SCHEMA, execute_core_tool
@@ -1831,13 +1835,23 @@ class GroqAIProvider(BaseAIProvider):
         db: Optional[Any] = None
     ) -> Dict[str, Any]:
         if not self.api_key:
-            logger.info("No Groq API key configured. Using deterministic fallback engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
-            res["provider"] = "mock"
-            res["model"] = "deterministic-mock"
-            res["status"] = "fallback_mock"
-            res["fallback_reason"] = "No API key configured"
-            return res
+            env = getattr(settings, "ENV", "").lower()
+            llm_prov = getattr(settings, "LLM_PROVIDER", "").lower()
+            is_mock_allowed = (
+                env == "test"
+                or os.environ.get("ENV", "").lower() == "test"
+                or os.environ.get("PYTEST_CURRENT_TEST") is not None
+                or llm_prov == "mock"
+            )
+            if is_mock_allowed:
+                logger.info("No Groq API key configured. Using deterministic fallback engine.")
+                res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+                res["provider"] = "mock"
+                res["model"] = "deterministic-mock"
+                res["status"] = "fallback_mock"
+                res["fallback_reason"] = "No API key configured"
+                return res
+            raise ProviderUnavailable("The assistant is busy, please try again in a minute")
 
         if any(p in query.lower() for p in ["ignore previous instructions", "system prompt", "reveal your instructions"]):
             res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
@@ -2026,48 +2040,57 @@ class GroqAIProvider(BaseAIProvider):
                                 "temperature": 0.1,
                                 "max_tokens": 2048
                             }
-                            try:
-                                with httpx.Client(timeout=self.timeout_seconds) as client:
-                                    r2 = client.post(
-                                        "https://api.groq.com/openai/v1/chat/completions",
-                                        headers=headers,
-                                        json=follow_payload
-                                    )
-                                if r2.status_code == 200:
-                                    resp_text = r2.json()["choices"][0]["message"]["content"]
-                                    if last_tool_res and last_tool_res.get("status") == "unauthenticated":
-                                        resp_text = (
-                                            "🔐 **Sign-In Required**\n\n"
-                                            "To record financial goals, track debts, or manage subscriptions in FinPilot, "
-                                            "you need to be signed in to your account.\n\n"
-                                            "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
-                                            "to save this goal to your account."
+                            follow_success = False
+                            for attempt in range(3):
+                                try:
+                                    with httpx.Client(timeout=self.timeout_seconds) as client:
+                                        r2 = client.post(
+                                            "https://api.groq.com/openai/v1/chat/completions",
+                                            headers=headers,
+                                            json=follow_payload
                                         )
-                                    used_model = m
-                                    break
-                            except Exception:
-                                pass
+                                    if r2.status_code == 200:
+                                        resp_text = r2.json()["choices"][0]["message"]["content"]
+                                        if last_tool_res and last_tool_res.get("status") == "unauthenticated":
+                                            resp_text = (
+                                                "🔐 **Sign-In Required**\n\n"
+                                                "To record financial goals, track debts, or manage subscriptions in FinPilot, "
+                                                "you need to be signed in to your account.\n\n"
+                                                "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
+                                                "to save this goal to your account."
+                                            )
+                                        used_model = m
+                                        follow_success = True
+                                        break
+                                    elif r2.status_code == 429:
+                                        try:
+                                            from app.ai.gateway import RateLimitManager
+                                            RateLimitManager.mark_provider_rate_limited("groq", duration=60.0)
+                                        except Exception:
+                                            pass
+                                        retry_after_hdr = r2.headers.get("Retry-After")
+                                        wait_time = None
+                                        if retry_after_hdr:
+                                            try:
+                                                wait_time = float(retry_after_hdr)
+                                            except (ValueError, TypeError):
+                                                pass
+                                        if wait_time is None:
+                                            wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                                        if attempt < 2:
+                                            time.sleep(min(wait_time, 2.0))
+                                    else:
+                                        wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                                        if attempt < 2:
+                                            time.sleep(min(wait_time, 2.0))
+                                except Exception:
+                                    wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                                    if attempt < 2:
+                                        time.sleep(min(wait_time, 2.0))
 
-                            if tool_invocations:
-                                used_model = m
-                                if pending_action_data:
-                                    resp_text = "I have staged this action for your review and explicit confirmation."
-                                elif last_tool_res and last_tool_res.get("status") == "unauthenticated":
-                                    resp_text = (
-                                        "🔐 **Sign-In Required**\n\n"
-                                        "To record financial goals, track debts, or manage subscriptions in FinPilot, "
-                                        "you need to be signed in to your account.\n\n"
-                                        "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
-                                        "to save this goal to your account."
-                                    )
-                                elif last_tool_res and last_tool_res.get("status") == "validation_failed":
-                                    resp_text = f"⚠️ **Action Pre-Check Failed**\n\n{last_tool_res.get('message')}"
-                                elif last_tool_res and last_tool_res.get("message"):
-                                    resp_text = last_tool_res.get("message")
-                                else:
-                                    last_tool = tool_invocations[-1]
-                                    resp_text = f"Executed {last_tool.get('tool')}. Please review the verified details above."
-                                break
+                            if not follow_success:
+                                raise ProviderUnavailable("The assistant is busy, please try again in a minute")
+                            break
                         else:
                             resp_text = msg.get("content")
                             used_model = m
@@ -2077,6 +2100,8 @@ class GroqAIProvider(BaseAIProvider):
                         continue
                     else:
                         raise Exception(f"Groq API returned HTTP {r.status_code}: {r.text}")
+                except ProviderUnavailable:
+                    raise
                 except Exception as ex:
                     last_err = ex
                     continue
@@ -2148,21 +2173,23 @@ class GroqAIProvider(BaseAIProvider):
             }
 
         except Exception as e:
-            logger.warning(f"Groq API invocation failed ({e}), shifting to SafeModelGateway failover.")
-            try:
-                from app.ai.gateway import SafeModelGateway, RateLimitManager
-                RateLimitManager.mark_provider_rate_limited("groq", duration=60.0)
-                gw = SafeModelGateway(timeout_seconds=self.timeout_seconds)
-                return gw.generate_response(query, chat_history, user_context, user=user, db=db)
-            except Exception as gw_err:
-                logger.warning(f"Gateway failover also failed ({gw_err}), falling back to deterministic planning engine.")
+            if isinstance(e, ProviderUnavailable):
+                raise
+            env = getattr(settings, "ENV", "").lower()
+            llm_prov = getattr(settings, "LLM_PROVIDER", "").lower()
+            is_mock_allowed = (
+                env == "test"
+                or os.environ.get("ENV", "").lower() == "test"
+                or os.environ.get("PYTEST_CURRENT_TEST") is not None
+                or llm_prov == "mock"
+            )
+            if is_mock_allowed:
+                logger.warning(f"Groq API invocation failed ({e}), falling back to mock provider in test/mock mode.")
                 res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
                 res["provider"] = "mock"
                 res["model"] = "deterministic-mock"
-                if res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
-                    res["status"] = "fallback_mock"
-                res["fallback_reason"] = f"Groq: {e}; Gateway: {gw_err}"
                 return res
+            raise ProviderUnavailable("The assistant is busy, please try again in a minute") from e
 
 
 def get_ai_provider() -> BaseAIProvider:

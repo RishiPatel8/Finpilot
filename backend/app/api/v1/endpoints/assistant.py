@@ -7,6 +7,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.financial import ChatMessage
 from app.ai.adapter import get_ai_provider, get_ai_provider_status
+from app.core.exceptions import ProviderUnavailable
 from app.ai.financial_context import FinancialContextService
 from app.ai.agent import FinancialAgent
 from app.ai.action_service import ActionExecutor
@@ -169,16 +170,31 @@ def chat_with_assistant(
     - Prepares user-confirmed pending actions for write requests
     - Dispatches read analysis to deterministic engines & statutory RAG
     """
-    agent_result = FinancialAgent.process_message(
-        message=req.message,
-        user=current_user,
-        db=db,
-        page_context=req.page_context,
-        conversation_id=req.conversation_id or "default",
-        clarification_id=req.clarification_id,
-        option_id=req.option_id,
-        chat_history=req.chat_history
-    )
+    active_page = "overview"
+    if req.page_context and isinstance(req.page_context, dict):
+        active_page = req.page_context.get("page", "overview")
+
+    try:
+        agent_result = FinancialAgent.process_message(
+            message=req.message,
+            user=current_user,
+            db=db,
+            page_context=req.page_context,
+            conversation_id=req.conversation_id or "default",
+            clarification_id=req.clarification_id,
+            option_id=req.option_id,
+            chat_history=req.chat_history
+        )
+    except ProviderUnavailable:
+        return ChatResponse(
+            content="The assistant is busy, please try again in a minute",
+            citations=[],
+            tool_invocations=[],
+            provider="groq",
+            model="unavailable",
+            status="unavailable",
+            active_page=active_page
+        )
 
     # Persist interaction to ChatMessage history
     if current_user:

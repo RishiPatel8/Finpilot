@@ -445,11 +445,11 @@ class SafeModelGateway(BaseAIProvider):
                             break
 
                     elif r.status_code == 402:
-                        RateLimitManager.mark_provider_rate_limited(provider, duration=3600.0)
-                        logger.warning(f"402 Payment Required on {provider}:{model_name}. Marking {provider} in cooldown for 1 hour.")
+                        logger.warning(f"402 Payment Required on {provider}:{model_name}.")
                         last_err = Exception(f"Payment Required on {provider}:{model_name}")
                         continue
                     elif r.status_code == 429:
+                        RateLimitManager.mark_provider_rate_limited(provider, duration=30.0)
                         RateLimitManager.mark_rate_limited(provider, model_name, base_duration=10.0)
                         logger.warning(f"429 Rate Limit on {provider}:{model_name}: {r.text[:120]}. Shifting to next candidate...")
                         last_err = Exception(f"Rate limit on {provider}:{model_name}")

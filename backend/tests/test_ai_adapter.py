@@ -1,4 +1,5 @@
 import pytest
+import json
 from unittest.mock import MagicMock
 from app.ai.adapter import MockAIProvider, GeminiAIProvider, GroqAIProvider, get_ai_provider, get_ai_provider_status
 from app.rag.knowledge import KnowledgeRetriever
@@ -285,6 +286,82 @@ def test_no_test_fitting_strings_in_adapter():
 
     for s in forbidden_strings:
         assert s not in content, f"Forbidden test-fitting string found in adapter.py: '{s}'"
+
+
+def test_groq_followup_429_returns_clear_error_and_no_executed(monkeypatch):
+    """TASK 2: Groq follow-up non-200/429 retries, raises ProviderUnavailable, and never produces fake 'Executed' answer."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider
+    from app.core.exceptions import ProviderUnavailable
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key_123", model_name="openai/gpt-oss-120b", timeout_seconds=2.0)
+
+    # Mock responses: 1st response is 200 with tool call, subsequent follow-up calls return 429
+    call_count = 0
+
+    class DummyResponse:
+        def __init__(self, status_code, json_data, headers=None):
+            self.status_code = status_code
+            self._data = json_data
+            self.headers = headers or {}
+            self.text = json.dumps(json_data)
+
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+
+    def mock_post(client_self, url, *args, **kwargs):
+        nonlocal call_count
+        if "groq.com" not in str(url):
+            return orig_post(client_self, url, *args, **kwargs)
+
+        call_count += 1
+        if call_count == 1:
+            # First call: returns a tool call
+            return DummyResponse(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_123",
+                            "type": "function",
+                            "function": {
+                                "name": "calculate_tax",
+                                "arguments": json.dumps({"annual_income": 1500000, "financial_year": "2025-26"})
+                            }
+                        }]
+                    }
+                }]
+            })
+        else:
+            # Follow-up calls: return 429 rate limit
+            return DummyResponse(429, {"error": "Rate limit exceeded"}, headers={"Retry-After": "0.01"})
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+
+    # 1. Direct provider call must raise ProviderUnavailable with clear message and NO "Executed"
+    import pytest
+    with pytest.raises(ProviderUnavailable) as exc_info:
+        provider.generate_response("Compare tax for 15 LPA salary in new regime vs old regime")
+
+    err_msg = str(exc_info.value)
+    assert "The assistant is busy, please try again in a minute" in err_msg
+    assert "Executed" not in err_msg
+
+    # 2. Endpoint call must turn ProviderUnavailable into user message and NEVER contain "Executed"
+    call_count = 0
+    monkeypatch.setattr("app.ai.agent.get_ai_provider", lambda: provider)
+    client = TestClient(app)
+    resp = client.post("/api/v1/assistant/chat", json={"message": "Compare tax for 15 LPA"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["content"] == "The assistant is busy, please try again in a minute"
+    assert "Executed" not in data["content"]
+
 
 
 
