@@ -24,6 +24,15 @@ STATUTORY_PATTERNS = [
     r"\bcibil\b", r"\bsgb\b", r"\bppf\b", r"\bepf\b", r"\bnps\b", r"\bswr\b", r"\bter\b"
 ]
 
+COMMON_STOP_WORDS = {
+    "what", "is", "the", "and", "for", "are", "how", "can", "with", "from",
+    "that", "this", "there", "which", "time", "have", "has", "had", "will",
+    "shall", "should", "would", "could", "about", "into", "over", "after",
+    "before", "out", "any", "some", "who", "whom", "where", "why", "when",
+    "give", "tell", "show", "much", "many", "does", "did", "doing", "been",
+    "their", "then", "them", "these", "those"
+}
+
 
 class CrossEncoderReranker:
     """
@@ -71,12 +80,16 @@ class CrossEncoderReranker:
         stat_overlap = q_stat_tokens.intersection(doc_stat_tokens)
         stat_score = min(1.0, len(stat_overlap) * 0.40) if q_stat_tokens else 0.0
 
+        # Filter out common stop words for token coverage so non-financial stop words do not falsely score high
+        meaningful_tokens = [t for t in q_tokens if t not in COMMON_STOP_WORDS]
+        tokens_for_coverage = meaningful_tokens if meaningful_tokens else q_tokens
+
         # 2. Token overlap & density
-        matched_tokens = sum(1 for t in q_tokens if t in full_doc_text)
-        token_coverage = matched_tokens / max(1, len(q_tokens))
+        matched_tokens = sum(1 for t in tokens_for_coverage if t in full_doc_text)
+        token_coverage = matched_tokens / max(1, len(tokens_for_coverage))
 
         # Title / Citation direct match boost
-        title_matches = sum(1 for t in q_tokens if t in title_lower or t in citation_lower)
+        title_matches = sum(1 for t in tokens_for_coverage if t in title_lower or t in citation_lower)
         title_boost = min(0.35, title_matches * 0.12)
 
         # 3. Exact phrase match boost

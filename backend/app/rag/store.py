@@ -292,12 +292,16 @@ class RAGKnowledgeStore:
                         return []
 
                     if use_reranker and self.reranker:
-                        return self.reranker.rerank(
+                        rerank_min = min_score if min_score is not None else 0.20
+                        reranked = self.reranker.rerank(
                             query=query_clean,
                             candidates=valid_candidates,
                             top_k=top_k,
-                            min_score=0.10
+                            min_score=rerank_min
                         )
+                        if not reranked:
+                            self.log_miss(query=query_clean, max_cosine=max_observed_cosine, topic=topic)
+                        return reranked
                     return valid_candidates[:top_k]
             except Exception as pg_err:
                 logger.debug(f"Neon/PostgreSQL RAG query fell back to in-memory store: {pg_err}")

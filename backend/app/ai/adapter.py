@@ -1453,22 +1453,31 @@ class MockAIProvider(BaseAIProvider):
                 "used": list(range(1, len(retrieved_docs) + 1))
             }
 
-        # General Financial Inquiry
+        # General Financial Greeting or Missing Statutory Record
         else:
-            content = (
-                f"Hello! I am your **FinPilot AI Financial Assistant**.\n\n"
-                f"I connect directly to your verified financial information (bank accounts, regular bills, budgets, and tax profile) "
-                f"to help you plan, save, and make smart money decisions—in plain, simple English.\n\n"
-                f"**Here are a few things you can ask me**:\n"
-                f"1. *'Can I afford a ₹25,000 monthly car EMI?'*\n"
-                f"2. *'What bills or subscriptions do I have coming up next month?'*\n"
-                f"3. *'Why am I overspending, and where did my money go?'*\n"
-                f"4. *'What is my net worth and how healthy are my finances?'*\n"
-                f"5. *'Compare the New vs Old Tax Regime for a 15 LPA salary.'*\n"
-                f"6. *'How much do I need to invest each month to buy a home in 3 years?'*\n\n"
-                f"*(If any term ever feels technical, just reply 'Explain this simply'!)*\n\n"
-                f"What financial decision can we explore today?"
-            )
+            is_greeting = any(w in q for w in ["hi", "hello", "hey", "greetings", "good morning", "good evening", "who are you", "what can you do", "help"])
+            if is_greeting or not q:
+                content = (
+                    f"Hello! I am your **FinPilot AI Financial Assistant**.\n\n"
+                    f"I connect directly to your verified financial information (bank accounts, regular bills, budgets, and tax profile) "
+                    f"to help you plan, save, and make smart money decisions—in plain, simple English.\n\n"
+                    f"**Here are a few things you can ask me**:\n"
+                    f"1. *'Can I afford a ₹25,000 monthly car EMI?'*\n"
+                    f"2. *'What bills or subscriptions do I have coming up next month?'*\n"
+                    f"3. *'Why am I overspending, and where did my money go?'*\n"
+                    f"4. *'What is my net worth and how healthy are my finances?'*\n"
+                    f"5. *'Compare the New vs Old Tax Regime for a 15 LPA salary.'*\n"
+                    f"6. *'How much do I need to invest each month to buy a home in 3 years?'*\n\n"
+                    f"*(If any term ever feels technical, just reply 'Explain this simply'!)*\n\n"
+                    f"What financial decision can we explore today?"
+                )
+            else:
+                content = (
+                    "### Statutory Knowledge Search: No Record Found\n\n"
+                    "I do not have verified statutory documents or personal transaction records covering this inquiry in my regulatory database. "
+                    "FinPilot strictly grounds financial advice in official Indian Income Tax, RBI, and SEBI regulations and does not answer from pre-training memory or invent policies.\n\n"
+                    "Please consult official regulatory portals (such as [incometaxindia.gov.in](https://incometaxindia.gov.in) or [rbi.org.in](https://rbi.org.in)) or a licensed Chartered Accountant."
+                )
 
         return {
             "content": content,
@@ -1555,19 +1564,18 @@ class GeminiAIProvider(BaseAIProvider):
     def __init__(
         self,
         api_key: str,
-        model_name: str = "gemini-1.5-flash",
+        model_name: str = "gemini-3.5-flash-lite",
         timeout_seconds: float = 15.0
     ):
         self.api_key = api_key
-        # Automatically sanitize restricted or legacy 2.5 model names
-        if not model_name or "2.5" in str(model_name):
-            model_name = "gemini-1.5-flash"
+        if not model_name or any(old in str(model_name) for old in ["1.5", "2.0", "2.5"]):
+            model_name = "gemini-3.5-flash-lite"
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self.fallback = MockAIProvider()
 
     def get_status(self) -> Dict[str, Any]:
-        display_model = "gemini-1.5-flash" if "2.5" in str(self.model_name) else self.model_name
+        display_model = self.model_name
         if not self.api_key:
             return {
                 "provider": "gemini",
@@ -1695,12 +1703,12 @@ class GeminiAIProvider(BaseAIProvider):
                 response_mime_type="application/json"
             )
 
-            active_model = self.model_name if "gemini" in self.model_name else "gemini-1.5-flash"
+            active_model = self.model_name if "gemini" in self.model_name else "gemini-3.5-flash-lite"
             candidate_models = list(dict.fromkeys([
                 active_model,
-                "gemini-1.5-flash-latest",
-                "gemini-2.0-flash",
-                "gemini-1.5-pro",
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash",
+                "gemini-flash-latest",
             ]))
 
             resp = None

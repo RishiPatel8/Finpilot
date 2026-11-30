@@ -168,23 +168,23 @@ class SafeModelGateway(BaseAIProvider):
             groq_candidates.append(("groq", groq_fast, groq_url, groq_headers))
 
         gemini_candidates = []
-        # Note: Gemini 1.5 and 2.0 endpoints are deprecated on v1beta/openai with 404; omit to prevent gateway stalls
-        if False and gemini_key:
+        if gemini_key:
             gemini_headers = {
                 "Authorization": f"Bearer {gemini_key}",
                 "Content-Type": "application/json"
             }
             gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            gemini_candidates.append(("gemini", "gemini-2.5-flash", gemini_url, gemini_headers))
+            gemini_candidates.append(("gemini", "gemini-3.5-flash-lite", gemini_url, gemini_headers))
+            gemini_candidates.append(("gemini", "gemini-3.5-flash", gemini_url, gemini_headers))
 
         # Order candidates according to availability and preference
         pref = getattr(settings, "LLM_PROVIDER", "").lower().strip()
         if pref == "openrouter":
-            candidates = openrouter_candidates + groq_candidates + gemini_candidates
-        elif pref in ["gemini"]:
+            candidates = openrouter_candidates + gemini_candidates + groq_candidates
+        elif pref == "groq":
+            candidates = groq_candidates + gemini_candidates + openrouter_candidates
+        else: # "gemini", "gateway", "auto" (Gemini prioritized as primary active LLM)
             candidates = gemini_candidates + groq_candidates + openrouter_candidates
-        else: # "groq", "gateway", "auto"
-            candidates = groq_candidates + openrouter_candidates + gemini_candidates
 
         return candidates
 
@@ -505,9 +505,15 @@ class SafeModelGateway(BaseAIProvider):
                     else:
                         final_answer = review_block
 
-            # 5. Extract Citations
+            # 5. Extract Citations (Cite ONLY chunks actually referenced and used)
             citations = []
-            if retrieved_docs:
+            not_covered_phrases = [
+                "not covered", "does not cover", "do not cover", "not found", "no verified statutory",
+                "no official statutory", "not present in our verified", "not in our verified",
+                "not currently contain documentation", "outside the scope"
+            ]
+            is_miss_or_uncovered = any(p in final_answer.lower() for p in not_covered_phrases)
+            if retrieved_docs and not is_miss_or_uncovered:
                 citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
             else:
                 citations = []
