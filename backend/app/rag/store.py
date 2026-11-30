@@ -147,9 +147,16 @@ class RAGKnowledgeStore:
         """
         top_k = top_k or getattr(settings, "RAG_TOP_K", 4)
         initial_top_k = initial_top_k or getattr(settings, "RAG_CANDIDATES", 20)
-        min_cosine = min_score if min_score is not None else getattr(settings, "RAG_MIN_COSINE", 0.65)
-        if "deterministic" in getattr(self.embedding_provider, "model_name", ""):
-            min_cosine = min(min_cosine, 0.15)
+        is_deterministic = (
+            "deterministic" in str(self.embedding_provider.model_name).lower()
+            or getattr(self.embedding_provider, "_quota_exhausted", False)
+        )
+        if min_score is not None:
+            min_cosine = min_score
+        elif is_deterministic:
+            min_cosine = 0.05
+        else:
+            min_cosine = getattr(settings, "RAG_MIN_COSINE", 0.65)
         query_clean = query.strip()
 
         # Generate query embedding safely (catch cloud outages)
@@ -162,14 +169,6 @@ class RAGKnowledgeStore:
         except Exception as emb_err:
             logger.warning(f"Dense embedder unavailable ({emb_err}). Skipping dense search branch.")
             dense_available = False
-
-        # Adapt threshold for deterministic offline unit vector provider
-        is_deterministic = (
-            "deterministic" in str(self.embedding_provider.model_name).lower()
-            or getattr(self.embedding_provider, "_quota_exhausted", False)
-        )
-        if is_deterministic:
-            min_cosine = min(min_cosine, 0.15)
 
         # 1. Native PostgreSQL / Neon RAG Execution
         if not engine.url.drivername.startswith("sqlite"):
@@ -319,7 +318,7 @@ class RAGKnowledgeStore:
             initial_top_k=max(initial_top_k, top_k * 3),
             final_top_k=top_k,
             topic=topic,
-            min_score=min_cosine,
+            min_score=min_score,
             use_reranker=use_reranker
         )
 

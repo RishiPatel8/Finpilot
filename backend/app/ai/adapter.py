@@ -640,7 +640,7 @@ class MockAIProvider(BaseAIProvider):
                 f"{items_str}\n\n"
                 f"> [!IMPORTANT]\n"
                 f"> {prev.get('disclaimer', '')}\n\n"
-                f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
+                f"This action is prepared and awaiting your confirmation. Would you like me to confirm and execute this change, or cancel? Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
             )
             return {
                 "content": review_message,
@@ -1468,11 +1468,21 @@ class MockAIProvider(BaseAIProvider):
             except ValueError:
                 pass
 
-        # 4. Action verb + amount e.g. 'costing 50000', 'price 8000', 'budget 25000', 'save 10000'
-        m_verb = re.search(r"(?:costing|cost|price|budget|worth|target|save|saving|spend|spending|earn|earning|loan|debt|deposit|received?|paid)\s+(?:of\s+)?(\d+(?:\.\d+)?)\b(?!\s*(?:years?|yrs?|months?|mos?|days?|hours?|%|am\b|pm\b))", text, re.IGNORECASE)
+        # 4. Action verb + amount e.g. 'costing 50000', 'price 8000', 'budget 25000', 'save 10000', 'investment of 75000'
+        m_verb = re.search(r"(?:costing|cost|price|budget|worth|target|save|saving|spend|spending|earn|earning|loan|debt|deposit|received?|paid|invest|investment|invested|amount)\s+(?:of\s+)?(\d+(?:\.\d+)?)\b(?!\s*(?:years?|yrs?|months?|mos?|days?|hours?|%|am\b|pm\b))", text, re.IGNORECASE)
         if m_verb:
             try:
                 val = float(m_verb.group(1))
+                if not (2000 <= val <= 2099):
+                    return val
+            except ValueError:
+                pass
+
+        # 5. Standalone 4+ digit numeric amount fallback (e.g. 75000)
+        m_standalone = re.search(r"\b(\d{4,9}(?:\.\d+)?)\b(?!\s*(?:years?|yrs?|months?|mos?|days?|hours?|%|am\b|pm\b))", text)
+        if m_standalone:
+            try:
+                val = float(m_standalone.group(1))
                 if not (2000 <= val <= 2099):
                     return val
             except ValueError:
@@ -2060,7 +2070,7 @@ class GroqAIProvider(BaseAIProvider):
                     f"{items_str}\n\n"
                     f"> [!IMPORTANT]\n"
                     f"> {prev.get('disclaimer', '')}\n\n"
-                    f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
+                    f"This action is prepared and awaiting your confirmation. Would you like me to confirm and execute this change, or cancel? Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
                 )
                 if "Action Proposal:" not in final_answer:
                     cleaned_intro = clean_action_response(final_answer, prev)

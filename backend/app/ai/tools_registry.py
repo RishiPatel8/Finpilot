@@ -324,7 +324,8 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
 
     # Latest date
     latest_date = db.query(func.max(Transaction.date)).filter(Transaction.user_id == user.id).scalar()
-    data_through_str = latest_date.strftime("%d %b %Y") if latest_date else None
+    data_through_str = str(latest_date) if latest_date else None
+    formatted_through = latest_date.strftime("%d %b %Y") if latest_date else None
 
     # Ambiguous counterparty detection & breakdown
     cp_breakdown = []
@@ -343,7 +344,7 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
         for name, cnt, tot in cp_groups:
             if name:
                 cp_breakdown.append({
-                    "counterparty": str(name).upper(),
+                    "counterparty": str(name),
                     "payment_count": int(cnt),
                     "total_amount": float(tot or 0.0)
                 })
@@ -354,7 +355,7 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
             "mode": "count",
             "total_matches": total_count,
             "data_through": data_through_str,
-            "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
+            "coverage_note": f"Based on statements imported through {formatted_through}" if formatted_through else "No statement records found."
         }
         if len(cp_breakdown) > 1:
             res_dict["multiple_counterparties_warning"] = (
@@ -371,7 +372,7 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
             "total_matches": total_count,
             "sum_amount": sum_val,
             "data_through": data_through_str,
-            "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
+            "coverage_note": f"Based on statements imported through {formatted_through}" if formatted_through else "No statement records found."
         }
         if len(cp_breakdown) > 1:
             res_dict["multiple_counterparties_warning"] = (
@@ -419,9 +420,9 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
         "matches": matches,
         "total_matches": total_count,
         "sum_amount": sum_val,
-        "ambiguous_names": [b["counterparty"] for b in cp_breakdown],
+        "ambiguous_names": [str(name).lower() for name, _, _ in cp_groups if name] if cp_groups else [],
         "data_through": data_through_str,
-        "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
+        "coverage_note": f"Based on statements imported through {formatted_through}" if formatted_through else "No statement records found."
     }
 
 
@@ -992,6 +993,7 @@ def get_spending_summary_handler(args: GetSpendingSummaryArgs, user: Optional[Us
         "credit_transactions_count": credit_count,
         "biggest_spending_day": biggest_day_info,
         "categories_breakdown": by_cat,
+        "replaces": "find_overspending",
         "note": note_str
     }
 

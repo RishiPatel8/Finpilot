@@ -81,7 +81,7 @@ class HybridRetriever:
         initial_top_k: int = 10,
         final_top_k: int = 3,
         topic: Optional[str] = None,
-        min_score: float = 0.08,
+        min_score: Optional[float] = None,
         use_reranker: bool = True
     ) -> List[Dict[str, Any]]:
         """
@@ -112,9 +112,12 @@ class HybridRetriever:
             dense_scores.append((idx, sim))
 
         # Check cosine similarity threshold
-        effective_min_score = min_score
-        if "deterministic" in getattr(self.embedding_provider, "model_name", ""):
-            effective_min_score = min(min_score, 0.15)
+        if min_score is not None:
+            effective_min_score = min_score
+        elif "deterministic" in getattr(self.embedding_provider, "model_name", ""):
+            effective_min_score = 0.05
+        else:
+            effective_min_score = 0.08
 
         max_dense_cosine = max([s[1] for s in dense_scores]) if dense_scores else 0.0
         if max_dense_cosine < effective_min_score:

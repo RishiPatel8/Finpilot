@@ -30,7 +30,7 @@ class KnowledgeRetriever:
             top_k=top_k or getattr(settings, "RAG_TOP_K", 4),
             initial_top_k=initial_top_k or getattr(settings, "RAG_CANDIDATES", 20),
             topic=topic,
-            min_score=min_score if min_score is not None else getattr(settings, "RAG_MIN_COSINE", 0.65),
+            min_score=min_score,
             use_reranker=use_reranker,
             user_id=user_id
         )

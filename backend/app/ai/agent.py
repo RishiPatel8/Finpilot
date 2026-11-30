@@ -185,7 +185,7 @@ class FinancialAgent:
                         f"{items_str}\n\n"
                         f"> [!IMPORTANT]\n"
                         f"> {prev.get('disclaimer', '')}\n\n"
-                        f"This action is prepared and awaiting your confirmation. Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
+                        f"This action is prepared and awaiting your confirmation. Would you like me to confirm and execute this change, or cancel? Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
                     )
 
                     return {
