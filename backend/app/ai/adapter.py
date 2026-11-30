@@ -16,6 +16,12 @@ from app.finance.tax.tax_rules import current_financial_year, FY_TO_AY_MAP
 
 logger = logging.getLogger("finpilot.ai")
 
+NOT_FOUND_TEMPLATE = (
+    "I could not find official statutory or regulatory documentation covering this inquiry. "
+    "As an AI financial assistant, I only provide verified financial information grounded in "
+    "official Income Tax Act, RBI, SEBI, or PFRDA sources."
+)
+
 
 FINPILOT_SYSTEM_INSTRUCTION = (
     "You are FinPilot AI, a Senior Indian Personal Finance CFO, Wealth Architect, and an educational personal finance assistant (not a registered adviser).\n"
@@ -1862,67 +1868,7 @@ class GroqAIProvider(BaseAIProvider):
         try:
             import httpx
 
-            # 1. Retrieve-First Statutory Context
-            user_id = user_context.get("user_id") if user_context else None
-            rag_top_k = getattr(settings, "RAG_TOP_K", 4)
-            retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
-
-            is_user_finance_query = (
-                bool(user_context and (
-                    user_context.get("bank_accounts") or
-                    user_context.get("statement_batches") or
-                    user_context.get("monthly_income") or
-                    user_context.get("total_debt") or
-                    user_context.get("recent_transactions_count") or
-                    user_context.get("statement_summary")
-                )) and any(w in query.lower() for w in [
-                    "balance", "statement", "canara", "sbi", "hdfc", "icici", "axis", "bank", "account",
-                    "spend", "spent", "spending", "income", "salary", "expense", "expenses", "transaction",
-                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus",
-                    "receive", "received", "send", "sent", "pay", "paid", "transfer", "transferred", "credit", "credited",
-                    "debit", "debited", "got", "from", "to", "amount", "last"
-                ])
-            )
-
-            is_financial_inquiry = is_user_finance_query or any(w in query.lower() for w in [
-                "nps", "pension", "hra", "gold", "sgb", "ppf", "insurance", "lic",
-                "liquid fund", "bond", "fixed deposit", "fd", "tax", "salary", "slab", "80c", "115bac",
-                "regime", "invest", "investment", "yield", "fire", "retire", "retirement", "afford", "emi", "loan", "debt",
-                "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
-                "transaction", "transactions", "record", "add", "create", "balance", "spend", "expense", "pay", "payment",
-                "recurring", "reccuring", "recuring", "subscription", "subcription", "subscriptions", "bill", "bills", "cancel", "cancle", "pause", "delete", "delet", "remove", "clear", "clearr", "payent", "payents",
-                "repay", "settle", "due", "upcoming", "receive", "received", "send", "sent", "paid", "amount", "transfer", "transferred"
-            ])
-
-            # If nothing passes threshold and not a financial query, short-circuit
-            if not retrieved_docs and not is_financial_inquiry:
-                return {
-                    "content": "I could not find official statutory or regulatory documentation covering this inquiry. As an AI financial assistant, I only provide verified financial information grounded in official Income Tax Act, RBI, SEBI, or PFRDA sources.",
-                    "citations": [],
-                    "tool_invocations": [],
-                    "provider": "groq",
-                    "model": self.model_name,
-                    "status": "not_found",
-                    "found": False,
-                    "used": []
-                }
-
-            sources_text = format_sources_for_prompt(retrieved_docs)
-
-            statutory_context = (
-                "\n\n=== OFFICIAL STATUTORY & REGULATORY GROUND TRUTH ===\n"
-                f"{sources_text}\n"
-                "=== END STATUTORY GROUND TRUTH ===\n\n"
-                "INSTRUCTIONS:\n"
-                "1. FinPilot is an educational financial intelligence platform, not a SEBI-registered investment advisor.\n"
-                "2. When answering user questions about bank accounts, balances, transactions, debts, tax, or affordability, call the provided tools.\n"
-                "3. Ground all calculations strictly in tool responses or verified context; NEVER invent numbers, rates, or default assumptions.\n"
-                "4. If required user data (such as monthly income or expenses) is missing, ask the user directly to provide it.\n"
-                "5. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
-            )
-
-            # Clean Prompt Architecture: Do not paste raw database dumps into prompt.
-            # Instead, instruct the model to query live database records via tools.
+            # Clean Prompt Architecture: instruct the model to query live database records via tools.
             profile_summary = ""
             if user_context:
                 profile_items = []
@@ -1941,17 +1887,17 @@ class GroqAIProvider(BaseAIProvider):
             context_str = (
                 f"{profile_summary}"
                 f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, statutory rules, tax calculations, or affordability, "
-                f"you MUST call the corresponding tool (search_knowledge_base, get_account_balances, search_transactions, get_debt_and_liabilities, "
-                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action)."
+                f"you MUST call the corresponding tool (search_knowledge_base, get_financial_snapshot, search_transactions, get_debt_and_liabilities, "
+                f"get_recurring_commitments, calculate_tax, run_tax_comparison, calculate_fire_plan, run_fire_projection, run_affordability, or propose_write)."
             )
 
             date_context = (
                 f"\n\nCURRENT DATE GROUNDING:\n"
                 f"Today is {date.today().strftime('%B %d, %Y')} (Current Year: {date.today().year}). "
-                f"Compute all goal horizons and timelines strictly relative to today. For example, a target in 2027 is approximately 12 to 14 months away, NOT 48 months or 4 years.\n"
+                f"Compute all goal horizons and timelines strictly relative to today.\n"
             )
 
-            system_instruction = FINPILOT_SYSTEM_INSTRUCTION + date_context + statutory_context
+            system_instruction = FINPILOT_SYSTEM_INSTRUCTION + date_context
 
             messages = [
                 {"role": "system", "content": system_instruction}
@@ -1982,132 +1928,133 @@ class GroqAIProvider(BaseAIProvider):
 
             resp_text = None
             used_model = self.model_name
-            last_err = None
             tool_invocations = []
             pending_action_data = None
-            last_tool_res = None
+            kb_chunks_by_n = {}
+            kb_called = False
+            kb_found = True
+            max_steps = getattr(settings, "AGENT_MAX_STEPS", 5)
 
-            for m in candidate_models:
-                try:
-                    payload = {
-                        "model": m,
-                        "messages": messages,
-                        "temperature": 0.1,
-                        "max_tokens": 2048,
-                        "tools": CORE_TOOLS_JSON_SCHEMA,
-                        "tool_choice": "auto"
-                    }
-                    with httpx.Client(timeout=self.timeout_seconds) as client:
-                        r = client.post(
-                            "https://api.groq.com/openai/v1/chat/completions",
-                            headers=headers,
-                            json=payload
-                        )
-                    if r.status_code == 200:
-                        data = r.json()
-                        choice = data["choices"][0]
-                        msg = choice.get("message", {})
-                        tool_calls = msg.get("tool_calls", [])
+            for step in range(max_steps):
+                payload = {
+                    "model": self.model_name,
+                    "messages": messages,
+                    "temperature": 0.1,
+                    "max_tokens": 2048,
+                    "tools": CORE_TOOLS_JSON_SCHEMA,
+                    "tool_choice": "auto"
+                }
 
-                        if tool_calls:
-                            # Model requested tool call(s)
-                            messages.append(msg)
-                            for tc in tool_calls:
-                                fn_name = tc.get("function", {}).get("name")
-                                try:
-                                    raw_args = json.loads(tc.get("function", {}).get("arguments") or "{}")
-                                except Exception:
-                                    raw_args = {}
-
-                                tool_res = execute_core_tool(fn_name, raw_args, user=user, db=db, user_context=user_context)
-                                last_tool_res = tool_res
-                                if fn_name in ["propose_write", "propose_financial_action"] and tool_res.get("pending_action"):
-                                    pending_action_data = tool_res.get("pending_action")
-                                tool_invocations.append({
-                                    "tool": fn_name,
-                                    "summary": f"Executed {fn_name}: {str(tool_res)[:120]}"
-                                })
-                                messages.append({
-                                    "role": "tool",
-                                    "tool_call_id": tc.get("id"),
-                                    "name": fn_name,
-                                    "content": json.dumps(tool_res)
-                                })
-
-                            follow_payload = {
-                                "model": m,
-                                "messages": messages,
-                                "temperature": 0.1,
-                                "max_tokens": 2048
-                            }
-                            follow_success = False
-                            for attempt in range(3):
-                                try:
-                                    with httpx.Client(timeout=self.timeout_seconds) as client:
-                                        r2 = client.post(
-                                            "https://api.groq.com/openai/v1/chat/completions",
-                                            headers=headers,
-                                            json=follow_payload
-                                        )
-                                    if r2.status_code == 200:
-                                        resp_text = r2.json()["choices"][0]["message"]["content"]
-                                        if last_tool_res and last_tool_res.get("status") == "unauthenticated":
-                                            resp_text = (
-                                                "🔐 **Sign-In Required**\n\n"
-                                                "To record financial goals, track debts, or manage subscriptions in FinPilot, "
-                                                "you need to be signed in to your account.\n\n"
-                                                "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
-                                                "to save this goal to your account."
-                                            )
-                                        used_model = m
-                                        follow_success = True
-                                        break
-                                    elif r2.status_code == 429:
-                                        try:
-                                            from app.ai.gateway import RateLimitManager
-                                            RateLimitManager.mark_provider_rate_limited("groq", duration=60.0)
-                                        except Exception:
-                                            pass
-                                        retry_after_hdr = r2.headers.get("Retry-After")
-                                        wait_time = None
-                                        if retry_after_hdr:
-                                            try:
-                                                wait_time = float(retry_after_hdr)
-                                            except (ValueError, TypeError):
-                                                pass
-                                        if wait_time is None:
-                                            wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
-                                        if attempt < 2:
-                                            time.sleep(min(wait_time, 2.0))
-                                    else:
-                                        wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
-                                        if attempt < 2:
-                                            time.sleep(min(wait_time, 2.0))
-                                except Exception:
-                                    wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
-                                    if attempt < 2:
-                                        time.sleep(min(wait_time, 2.0))
-
-                            if not follow_success:
-                                raise ProviderUnavailable("The assistant is busy, please try again in a minute")
+                follow_success = False
+                res_choice = None
+                for attempt in range(3):
+                    try:
+                        with httpx.Client(timeout=self.timeout_seconds) as client:
+                            r = client.post(
+                                "https://api.groq.com/openai/v1/chat/completions",
+                                headers=headers,
+                                json=payload
+                            )
+                        if r.status_code == 200:
+                            data = r.json()
+                            res_choice = data["choices"][0]
+                            follow_success = True
+                            used_model = self.model_name
                             break
+                        elif r.status_code == 429:
+                            try:
+                                from app.ai.gateway import RateLimitManager
+                                RateLimitManager.mark_provider_rate_limited("groq", duration=60.0)
+                            except Exception:
+                                pass
+                            retry_after_hdr = r.headers.get("Retry-After")
+                            wait_time = None
+                            if retry_after_hdr:
+                                try:
+                                    wait_time = float(retry_after_hdr)
+                                except (ValueError, TypeError):
+                                    pass
+                            if wait_time is None:
+                                wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                            if attempt < 2:
+                                time.sleep(min(wait_time, 2.0))
                         else:
-                            resp_text = msg.get("content")
-                            used_model = m
-                            break
-                    elif r.status_code in [404, 400, 429]:
-                        last_err = Exception(f"Groq model {m} error: {r.status_code} {r.text}")
-                        continue
-                    else:
-                        raise Exception(f"Groq API returned HTTP {r.status_code}: {r.text}")
-                except ProviderUnavailable:
-                    raise
-                except Exception as ex:
-                    last_err = ex
-                    continue
+                            wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                            if attempt < 2:
+                                time.sleep(min(wait_time, 2.0))
+                    except Exception:
+                        wait_time = (2 ** attempt) * 0.5 + random.uniform(0.1, 0.4)
+                        if attempt < 2:
+                            time.sleep(min(wait_time, 2.0))
+
+                if not follow_success or not res_choice:
+                    raise ProviderUnavailable("The assistant is busy, please try again in a minute")
+
+                msg = res_choice.get("message", {})
+                tool_calls = msg.get("tool_calls", [])
+
+                if not tool_calls:
+                    resp_text = msg.get("content")
+                    break
+
+                messages.append(msg)
+                for tc in tool_calls:
+                    fn_name = tc.get("function", {}).get("name")
+                    try:
+                        raw_args = json.loads(tc.get("function", {}).get("arguments") or "{}")
+                    except Exception:
+                        raw_args = {}
+
+                    tool_res = execute_core_tool(fn_name, raw_args, user=user, db=db, user_context=user_context)
+
+                    if fn_name == "search_knowledge_base":
+                        kb_called = True
+                        if not tool_res.get("found", True) or not tool_res.get("chunks"):
+                            kb_found = False
+                        else:
+                            for c in tool_res.get("chunks", []):
+                                if isinstance(c, dict) and "n" in c:
+                                    kb_chunks_by_n[c["n"]] = c
+
+                    if fn_name in ["propose_write", "propose_financial_action"] and tool_res.get("pending_action"):
+                        pending_action_data = tool_res.get("pending_action")
+
+                    tool_invocations.append({
+                        "tool": fn_name,
+                        "summary": f"Executed {fn_name}: {str(tool_res)[:120]}"
+                    })
+
+                    tool_res_str = json.dumps(tool_res)
+                    if len(tool_res_str) > 6000:
+                        tool_res_str = tool_res_str[:6000]
+
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.get("id"),
+                        "name": fn_name,
+                        "content": tool_res_str
+                    })
+
+                if step == max_steps - 1 and not resp_text:
+                    resp_text = "I reached the step limit while processing this request. Please try asking with more specific details."
+                    break
+
+            other_tools = [inv for inv in tool_invocations if inv.get("tool") != "search_knowledge_base"]
+            if kb_called and not kb_found and not other_tools:
+                return {
+                    "content": NOT_FOUND_TEMPLATE,
+                    "citations": [],
+                    "tool_invocations": tool_invocations,
+                    "pending_action": None,
+                    "provider": "groq",
+                    "model": used_model,
+                    "status": "not_found",
+                    "found": False,
+                    "used": []
+                }
 
             if not resp_text:
-                raise last_err or ValueError("Received empty content from Groq API")
+                resp_text = "I reached the step limit while processing this request. Please try asking with more specific details."
 
             raw_text = resp_text.strip()
             final_answer = raw_text
@@ -2121,44 +2068,27 @@ class GroqAIProvider(BaseAIProvider):
                     final_answer = data.get("answer", raw_text)
                     raw_used = data.get("used", [])
                     if isinstance(raw_used, list):
-                        used_chunks = [u for u in raw_used if isinstance(u, int) and 1 <= u <= len(retrieved_docs)]
+                        used_chunks = [u for u in raw_used if isinstance(u, int) and u in kb_chunks_by_n]
             except Exception:
-                pass
+                if kb_chunks_by_n:
+                    matches = re.findall(r"\[Chunk\s+(\d+)\]", raw_text, re.IGNORECASE)
+                    if matches:
+                        for m_str in matches:
+                            n_val = int(m_str)
+                            if n_val in kb_chunks_by_n and n_val not in used_chunks:
+                                used_chunks.append(n_val)
 
-            if not found:
-                used_chunks = []
+            if not used_chunks:
                 citations = []
             else:
-                if not used_chunks and retrieved_docs:
-                    used_chunks = list(range(1, len(retrieved_docs) + 1))
-                if retrieved_docs:
-                    citations = [
-                        f"{retrieved_docs[i - 1]['title']} ({retrieved_docs[i - 1]['citation']})"
-                        for i in used_chunks
-                    ]
-                else:
-                    citations = []
+                citations = [
+                    f"{kb_chunks_by_n[u]['title']} ({kb_chunks_by_n[u].get('document_id')})" if kb_chunks_by_n[u].get('document_id') else kb_chunks_by_n[u]['title']
+                    for u in used_chunks
+                    if u in kb_chunks_by_n
+                ]
 
-            if pending_action_data and pending_action_data.get("preview"):
-                prev = pending_action_data.get("preview", {})
-                items_str = "\n".join([f"- **{it['label']}**: {it['value']}" for it in prev.get("items", [])])
-                action_type = pending_action_data.get("action_type", "action")
-                summary_line = f"{prev.get('summary', '').strip()}\n\n" if prev.get('summary') and prev.get('summary').strip() != prev.get('title', '').strip() else ""
-                review_block = (
-                    f"### Action Proposal: {prev.get('title', action_type)}\n\n"
-                    f"{summary_line}"
-                    f"**Review Details**:\n"
-                    f"{items_str}\n\n"
-                    f"> [!IMPORTANT]\n"
-                    f"> {prev.get('disclaimer', '')}\n\n"
-                    f"This action is prepared and awaiting your confirmation. Would you like me to confirm and execute this change, or cancel? Please review the details and click the **Confirm** button on the card above to execute this change, or click Cancel."
-                )
-                if "Action Proposal:" not in final_answer:
-                    cleaned_intro = clean_action_response(final_answer, prev)
-                    if cleaned_intro:
-                        final_answer = f"{cleaned_intro}\n\n{review_block}"
-                    else:
-                        final_answer = review_block
+            if pending_action_data:
+                final_answer = "I've prepared this change. Press Confirm on the card to save it, or Cancel to discard it. Nothing is saved until you press Confirm."
 
             return {
                 "content": final_answer,

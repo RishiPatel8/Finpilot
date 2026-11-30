@@ -431,12 +431,17 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
 # ---------------------------------------------------------------------
 def search_knowledge_base_handler(args: SearchKnowledgeBaseArgs, user: Optional[User], db: Session) -> Dict[str, Any]:
     retriever = KnowledgeRetriever()
-    uid = user.id if user else None
-    results = retriever.search(query=args.query, top_k=5, user_id=uid)
+    # Task 3: remove user_id from the retrieval call so no user_statement rows can be returned
+    results = retriever.search(query=args.query, top_k=5, user_id=None)
 
-    valid_chunks = [c for c in results if c.get("score", 0.0) >= 0.15]
+    # Filter out low-score chunks and strictly exclude user_statement chunks
+    valid_chunks = [
+        c for c in results
+        if c.get("score", 0.0) >= 0.15 and c.get("source_type") != "user_statement"
+    ]
     if not valid_chunks:
         return {
+            "found": False,
             "status": "not_found",
             "query": args.query,
             "tax_year": args.tax_year,
@@ -445,20 +450,22 @@ def search_knowledge_base_handler(args: SearchKnowledgeBaseArgs, user: Optional[
         }
 
     return {
+        "found": True,
         "status": "success",
         "query": args.query,
         "tax_year": args.tax_year,
         "total_cited_chunks": len(valid_chunks),
         "chunks": [
             {
-                "chunk_id": c.get("id"),
-                "document_name": c.get("document_name"),
+                "n": idx + 1,
+                "document_id": str(c.get("document_id") or c.get("id") or ""),
+                "title": c.get("title") or c.get("document_name") or "",
                 "source_type": c.get("source_type", "statute"),
-                "fy": c.get("fy"),
-                "score": round(float(c.get("score", 0.0)), 3),
-                "text": c.get("text", "")[:400]
+                "fy": c.get("fy") or c.get("financial_year") or "",
+                "verification": c.get("verification") or c.get("verification_status") or "official",
+                "content": c.get("content") or c.get("text") or ""
             }
-            for c in valid_chunks
+            for idx, c in enumerate(valid_chunks)
         ]
     }
 

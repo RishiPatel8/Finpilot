@@ -363,6 +363,298 @@ def test_groq_followup_429_returns_clear_error_and_no_executed(monkeypatch):
     assert "Executed" not in data["content"]
 
 
+def test_task3_statute_question_cites_only_used_docs(monkeypatch):
+    """TASK 3: Statute question cites only used docs, never all retrieved."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider
+
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key", model_name="openai/gpt-oss-120b")
+    call_idx = 0
+
+    class DummyResp:
+        def __init__(self, status_code, json_data):
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        nonlocal call_idx
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        call_idx += 1
+        if call_idx == 1:
+            # Model calls search_knowledge_base
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "tc_kb_1",
+                            "type": "function",
+                            "function": {
+                                "name": "search_knowledge_base",
+                                "arguments": json.dumps({"query": "Section 115BAC standard deduction"})
+                            }
+                        }]
+                    }
+                }]
+            })
+        else:
+            # Model returns JSON specifying ONLY chunk 1 used
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps({
+                            "answer": "Under Section 115BAC, standard deduction is ₹75,000.",
+                            "used": [1]
+                        })
+                    }
+                }]
+            })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    res = provider.generate_response("What is standard deduction under 115BAC?")
+    assert res["status"] == "success"
+    assert len(res["citations"]) == 1
+    assert res["used"] == [1]
+
+
+def test_task3_statement_question_has_no_citations(monkeypatch):
+    """TASK 3: A bank statement / user transaction question has no citations."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider
+
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key", model_name="openai/gpt-oss-120b")
+    call_idx = 0
+
+    class DummyResp:
+        def __init__(self, status_code, json_data):
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        nonlocal call_idx
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        call_idx += 1
+        if call_idx == 1:
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "tc_tx_1",
+                            "type": "function",
+                            "function": {
+                                "name": "search_transactions",
+                                "arguments": json.dumps({"counterparty": "Rishi"})
+                            }
+                        }]
+                    }
+                }]
+            })
+        else:
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "You received ₹5,000 from Rishi yesterday."
+                    }
+                }]
+            })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    res = provider.generate_response("what did Rishi send me")
+    assert res["status"] == "success"
+    assert res["citations"] == []
+
+
+def test_task3_uncovered_tax_question_returns_not_found_template(monkeypatch):
+    """TASK 3: An uncovered tax question returns the not-found template with zero citations."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider, NOT_FOUND_TEMPLATE
+    from app.rag.knowledge import KnowledgeRetriever
+
+    # Knowledge search yields no chunks for uncovered inquiry
+    monkeypatch.setattr(KnowledgeRetriever, "search", lambda *args, **kwargs: [])
+
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key", model_name="openai/gpt-oss-120b")
+
+    class DummyResp:
+        def __init__(self, status_code, json_data):
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        return DummyResp(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "tc_kb_none",
+                        "type": "function",
+                        "function": {
+                            "name": "search_knowledge_base",
+                            "arguments": json.dumps({"query": "completely unknown obscure non-existent tax section 999XYZ"})
+                        }
+                    }]
+                }
+            }]
+        })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    res = provider.generate_response("Tell me about Section 999XYZ")
+    assert res["status"] == "not_found"
+    assert res["content"] == NOT_FOUND_TEMPLATE
+    assert res["citations"] == []
+    assert res["found"] is False
+
+
+def test_task4_agent_loop_multistep_completion(monkeypatch):
+    """TASK 4: A two-step question (get_financial_snapshot then calculate_tax) completes in the loop."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider
+
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key", model_name="openai/gpt-oss-120b")
+    step_call = 0
+
+    class DummyResp:
+        def __init__(self, status_code, json_data):
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        nonlocal step_call
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        step_call += 1
+        if step_call == 1:
+            # Round 1: calls get_financial_snapshot
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "tc_snap",
+                            "type": "function",
+                            "function": {
+                                "name": "get_financial_snapshot",
+                                "arguments": json.dumps({"sections": ["net_worth"]})
+                            }
+                        }]
+                    }
+                }]
+            })
+        elif step_call == 2:
+            # Round 2: receives snapshot, now calls calculate_tax
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "tc_tax",
+                            "type": "function",
+                            "function": {
+                                "name": "calculate_tax",
+                                "arguments": json.dumps({"annual_income": 1200000, "financial_year": "2025-26"})
+                            }
+                        }]
+                    }
+                }]
+            })
+        else:
+            # Round 3: final answer
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "Based on your net worth and 12 LPA income, your calculated tax under the new regime is ₹75,000."
+                    }
+                }]
+            })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    res = provider.generate_response("Compare my tax based on my financial profile", user_context={"monthly_income": 100000})
+    assert res["status"] == "success"
+    assert len(res["tool_invocations"]) == 2
+    tool_names = [inv["tool"] for inv in res["tool_invocations"]]
+    assert "get_financial_snapshot" in tool_names
+    assert "calculate_tax" in tool_names
+    assert "75,000" in res["content"]
+
+
+def test_task4_agent_loop_stops_at_step_limit_on_repeated_calls(monkeypatch):
+    """TASK 4: A tool that keeps being called stops at AGENT_MAX_STEPS with a clear message."""
+    import httpx
+    from app.ai.adapter import GroqAIProvider
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENT_MAX_STEPS", 3)
+    provider = GroqAIProvider(api_key="gsk_mock_valid_key", model_name="openai/gpt-oss-120b")
+    step_count = 0
+
+    class DummyResp:
+        def __init__(self, status_code, json_data):
+            self.status_code = status_code
+            self._data = json_data
+            self.text = json.dumps(json_data)
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        nonlocal step_count
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        step_count += 1
+        # Always requests another tool call
+        return DummyResp(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": f"tc_loop_{step_count}",
+                        "type": "function",
+                        "function": {
+                            "name": "calculate_tax",
+                            "arguments": json.dumps({"annual_income": 1000000, "financial_year": "2025-26"})
+                        }
+                    }]
+                }
+            }]
+        })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    res = provider.generate_response("Run endless loop")
+    assert "step limit" in res["content"].lower()
+    assert step_count == 3
+
+
+
 
 
 
