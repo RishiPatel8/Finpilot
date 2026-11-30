@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     LLM_MODEL_FAST: str = "gemini-1.5-flash"
     EMBEDDING_MODEL: str = "text-embedding-004"
     EMBEDDING_DIM: int = 768
-    RAG_TOP_K: int = 4
+    RAG_TOP_K: int = 8
     RAG_CANDIDATES: int = 20
     RAG_MIN_COSINE: float = 0.55
     AGENT_MAX_STEPS: int = 5

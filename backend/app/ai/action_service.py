@@ -70,7 +70,7 @@ class ActionPlanner:
         items: List[Dict[str, str]] = []
 
         if action_type == "create_debt":
-            amt = params.get("principal", 0.0)
+            amt = params.get("principal") if params.get("principal") is not None else params.get("amount", 0.0)
             rate = params.get("interest_rate", 0.0)
             period = params.get("interest_period", "annual")
             tenure = params.get("tenure_months", 12)
@@ -402,17 +402,18 @@ class ActionExecutor:
             }
 
         elif atype == "create_debt":
-            principal = Decimal(str(p["principal"]))
+            raw_principal = p.get("principal") if p.get("principal") is not None else p.get("amount", 0.0)
+            principal = Decimal(str(raw_principal))
             rate = Decimal(str(p.get("interest_rate", 0.0)))
             period = str(p.get("interest_period", "annual")).lower()
             dtype = str(p.get("debt_type", "payable")).lower()
-            counterparty = p.get("counterparty")
+            counterparty = p.get("counterparty") or p.get("person") or p.get("name")
             name = p.get("name")
             if not name:
                 name = f"Money Lent to {counterparty}" if dtype == "receivable" and counterparty else (f"Debt to {counterparty}" if counterparty else "Personal Loan")
 
             emi = Decimal(str(p.get("monthly_emi", 0.0)))
-            tenure = int(p.get("tenure_months", 12))
+            tenure = int(p.get("tenure_months") or 12)
             notes = p.get("notes")
 
             liab = Liability(

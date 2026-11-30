@@ -35,7 +35,7 @@ class CrossEncoderReranker:
     4. Dense vector similarity blend
     """
 
-    def __init__(self, default_top_k: int = 3, min_score_threshold: float = 0.10):
+    def __init__(self, default_top_k: int = 3, min_score_threshold: float = 0.30):
         self.default_top_k = default_top_k
         self.min_score_threshold = min_score_threshold
 
@@ -107,6 +107,20 @@ class CrossEncoderReranker:
                 stmt_boost += 0.20
             stmt_boost = min(0.45, stmt_boost)
 
+        # 3C. Fiscal Year Alignment & Currency Boost
+        fy_boost = 0.0
+        cand_fy = str(candidate.get("fy", "")).lower()
+        if any(yr in q_lower for yr in ["2026-27", "26-27", "2026", "2027"]):
+            if "2026-27" in cand_fy or "2026" in cand_fy:
+                fy_boost += 0.25
+            elif "2024-25" in cand_fy:
+                fy_boost -= 0.30
+        elif any(yr in q_lower for yr in ["2025-26", "25-26", "2025"]):
+            if "2025-26" in cand_fy or "2025" in cand_fy:
+                fy_boost += 0.20
+            elif "2024-25" in cand_fy:
+                fy_boost -= 0.20
+
         # 4. Initial retriever score (dense vector + RRF)
         initial_score = float(candidate.get("initial_score", 0.0))
 
@@ -118,6 +132,7 @@ class CrossEncoderReranker:
                 + 0.25 * token_coverage
                 + 0.20 * title_boost
                 + 0.20 * initial_score
+                + fy_boost
             )
         elif is_stmt_cand and stmt_boost > 0:
             composite = (
@@ -128,10 +143,11 @@ class CrossEncoderReranker:
             )
         else:
             composite = (
-                0.40 * token_coverage
+                0.35 * token_coverage
                 + 0.25 * initial_score
                 + 0.20 * title_boost
                 + 0.15 * phrase_boost
+                + fy_boost
             )
 
         # Sigmoid-like scaling for confidence distribution

@@ -34,9 +34,9 @@ def extract_counterparty(description: Optional[str]) -> tuple[Optional[str], Opt
     desc = description.strip()
     raw = None
 
-    # UPI: UPI/CR/12345/RISHI M PATEL/PYTM or UPI-RISHI M PATEL-okaxis or UPI/123456/Name/Bank
+    # UPI: UPI/CR/12345/RISHI M PATEL/PYTM or UPI-RISHI M PATEL-okaxis or UPI: RISHIPA TE
     if desc.upper().startswith("UPI"):
-        parts = [p.strip() for p in re.split(r"[/\\-]", desc) if p.strip()]
+        parts = [p.strip() for p in re.split(r"[/\\:\-]", desc) if p.strip()]
         for p in parts[1:]:
             if p.upper() in ["CR", "DR", "P2P", "P2A", "UPI"]:
                 continue

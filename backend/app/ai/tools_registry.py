@@ -131,8 +131,12 @@ class RunFireProjectionArgs(BaseModel):
 
 
 class GetSpendingSummaryArgs(BaseModel):
-    period_days: Optional[int] = Field(30, ge=1, le=365, description="Lookback window in days (default 30 days)")
+    period_days: Optional[int] = Field(None, ge=1, le=365, description="Lookback window in days (default 30 days)")
     category: Optional[str] = Field(None, description="Optional category filter (e.g. 'Dining', 'Groceries', 'Utilities')")
+    date_from: Optional[str] = Field(None, description="Start date YYYY-MM-DD")
+    date_to: Optional[str] = Field(None, description="End date YYYY-MM-DD")
+    month: Optional[int] = Field(None, ge=1, le=12, description="Month number 1-12 (e.g. 5 for May)")
+    year: Optional[int] = Field(None, description="Year (e.g. 2026)")
 
 
 # Backward-compatible input models for existing callers
@@ -320,36 +324,48 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
 
     # Latest date
     latest_date = db.query(func.max(Transaction.date)).filter(Transaction.user_id == user.id).scalar()
-    data_through_str = str(latest_date) if latest_date else None
+    data_through_str = latest_date.strftime("%d %b %Y") if latest_date else None
 
-    # Ambiguous counterparty detection
-    ambiguous = []
+    # Ambiguous counterparty detection & breakdown
+    cp_breakdown = []
     if args.counterparty:
-        cp_term = args.counterparty.strip()
-        all_matches = db.query(
-            func.coalesce(Transaction.counterparty_norm, Transaction.counterparty_raw, Transaction.description)
-        ).filter(
-            Transaction.user_id == user.id,
-            or_(
-                Transaction.counterparty_norm.ilike(f"%{cp_term}%"),
-                Transaction.counterparty_raw.ilike(f"%{cp_term}%"),
-                Transaction.description.ilike(f"%{cp_term}%")
+        name_expr = func.coalesce(Transaction.counterparty_norm, Transaction.counterparty_raw, Transaction.description)
+        cp_groups = (
+            q.with_entities(
+                name_expr.label("name"),
+                func.count(Transaction.id).label("count"),
+                func.sum(Transaction.amount).label("total")
             )
-        ).distinct().all()
-        distinct_names = [m[0] for m in all_matches if m[0]]
-        ambiguous = distinct_names if len(distinct_names) > 1 and len(distinct_names) <= 5 else []
+            .group_by(name_expr)
+            .order_by(func.sum(Transaction.amount).desc())
+            .all()
+        )
+        for name, cnt, tot in cp_groups:
+            if name:
+                cp_breakdown.append({
+                    "counterparty": str(name).upper(),
+                    "payment_count": int(cnt),
+                    "total_amount": float(tot or 0.0)
+                })
 
     if args.mode == "count":
-        return {
+        res_dict = {
             "status": "success",
             "mode": "count",
             "total_matches": total_count,
             "data_through": data_through_str,
             "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
         }
+        if len(cp_breakdown) > 1:
+            res_dict["multiple_counterparties_warning"] = (
+                f"Note: Multiple distinct counterparties match '{args.counterparty}'. "
+                "Do NOT silently blend them into a single person; provide the breakdown for each distinct counterparty."
+            )
+            res_dict["counterparty_breakdown"] = cp_breakdown
+        return res_dict
 
     if args.mode == "sum":
-        return {
+        res_dict = {
             "status": "success",
             "mode": "sum",
             "total_matches": total_count,
@@ -357,6 +373,13 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
             "data_through": data_through_str,
             "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
         }
+        if len(cp_breakdown) > 1:
+            res_dict["multiple_counterparties_warning"] = (
+                f"Note: Multiple distinct counterparties match '{args.counterparty}'. "
+                "Do NOT silently blend them into a single person; provide the breakdown for each distinct counterparty."
+            )
+            res_dict["counterparty_breakdown"] = cp_breakdown
+        return res_dict
 
     # Sorting
     sort_mode = args.sort or "date_desc"
@@ -396,7 +419,7 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
         "matches": matches,
         "total_matches": total_count,
         "sum_amount": sum_val,
-        "ambiguous_names": ambiguous,
+        "ambiguous_names": [b["counterparty"] for b in cp_breakdown],
         "data_through": data_through_str,
         "coverage_note": f"Based on statements imported through {data_through_str}" if data_through_str else "No statement records found."
     }
@@ -873,17 +896,60 @@ def get_spending_summary_handler(args: GetSpendingSummaryArgs, user: Optional[Us
     if not user:
         return {"status": "unauthenticated", "message": "User is not logged in."}
 
-    days = args.period_days or 30
-    cutoff_date = date.today() - timedelta(days=days)
+    import calendar
+    d_from = None
+    d_to = None
+    if args.month and args.year:
+        _, last_day = calendar.monthrange(args.year, args.month)
+        d_from = date(args.year, args.month, 1)
+        d_to = date(args.year, args.month, last_day)
+    elif args.date_from:
+        d_from = StatementNormalizer.normalize_date(args.date_from)
+        d_to = StatementNormalizer.normalize_date(args.date_to) or date.today()
+    else:
+        days = args.period_days or 30
+        d_from = date.today() - timedelta(days=days)
+        d_to = date.today()
 
-    q = db.query(Transaction).filter(
+    q_exp = db.query(Transaction).filter(
         Transaction.user_id == user.id,
         Transaction.type == "expense",
-        Transaction.date >= cutoff_date
+        Transaction.date >= d_from,
+        Transaction.date <= d_to
     )
-
     if args.category:
-        q = q.filter(Transaction.category.ilike(f"%{args.category.strip()}%"))
+        q_exp = q_exp.filter(Transaction.category.ilike(f"%{args.category.strip()}%"))
+
+    debit_count = q_exp.count()
+    total_debits = float(q_exp.with_entities(func.coalesce(func.sum(Transaction.amount), 0)).scalar() or 0.0)
+
+    # Credits in same period
+    q_cr = db.query(Transaction).filter(
+        Transaction.user_id == user.id,
+        Transaction.type == "income",
+        Transaction.date >= d_from,
+        Transaction.date <= d_to
+    )
+    credit_count = q_cr.count()
+    total_credits = float(q_cr.with_entities(func.coalesce(func.sum(Transaction.amount), 0)).scalar() or 0.0)
+
+    # Biggest spending day
+    big_day = db.query(
+        Transaction.date,
+        func.sum(Transaction.amount)
+    ).filter(
+        Transaction.user_id == user.id,
+        Transaction.type == "expense",
+        Transaction.date >= d_from,
+        Transaction.date <= d_to
+    ).group_by(Transaction.date).order_by(func.sum(Transaction.amount).desc()).first()
+
+    biggest_day_info = None
+    if big_day and big_day[0]:
+        biggest_day_info = {
+            "date": big_day[0].strftime("%d %b %Y"),
+            "amount": float(big_day[1])
+        }
 
     cat_aggs = db.query(
         Transaction.category,
@@ -892,31 +958,41 @@ def get_spending_summary_handler(args: GetSpendingSummaryArgs, user: Optional[Us
     ).filter(
         Transaction.user_id == user.id,
         Transaction.type == "expense",
-        Transaction.date >= cutoff_date
+        Transaction.date >= d_from,
+        Transaction.date <= d_to
     ).group_by(Transaction.category).all()
 
-    total_spent = sum(float(c[1] or 0.0) for c in cat_aggs)
     by_cat = [
         {
             "category": c[0] or "Uncategorized",
             "amount": float(c[1] or 0.0),
-            "percentage": round((float(c[1] or 0.0) / max(total_spent, 1.0)) * 100, 1),
+            "percentage": round((float(c[1] or 0.0) / max(total_debits, 1.0)) * 100, 1),
             "transaction_count": int(c[2])
         }
         for c in sorted(cat_aggs, key=lambda x: float(x[1] or 0.0), reverse=True)
     ]
 
-    top_cat = by_cat[0]["category"] if by_cat else None
+    period_desc = f"{d_from.strftime('%d %b %Y')} to {d_to.strftime('%d %b %Y')}"
+    note_str = (
+        f"In {period_desc}, total debits (spending) were Rs {total_debits:,.2f} across {debit_count} debit transactions. "
+        f"Biggest spending day was {biggest_day_info['date']} with Rs {biggest_day_info['amount']:,.2f} of debits. "
+        f"Total credits (income) were Rs {total_credits:,.2f} across {credit_count} transactions."
+        if biggest_day_info else f"Total debits: Rs {total_debits:,.2f}."
+    )
 
     return {
         "status": "success",
-        "period_days": days,
-        "as_of": date.today().isoformat(),
-        "total_spent": total_spent,
-        "average_daily_spend": round(total_spent / max(days, 1), 2),
-        "top_spending_category": top_cat,
+        "period": period_desc,
+        "date_from": d_from.isoformat(),
+        "date_to": d_to.isoformat(),
+        "total_spent": total_debits,
+        "total_debits": total_debits,
+        "debit_transactions_count": debit_count,
+        "total_credits": total_credits,
+        "credit_transactions_count": credit_count,
+        "biggest_spending_day": biggest_day_info,
         "categories_breakdown": by_cat,
-        "replaces": "find_overspending"
+        "note": note_str
     }
 
 
@@ -1222,6 +1298,12 @@ def propose_financial_action_handler(args: ProposeFinancialActionArgs, user: Opt
             args.parameters["name"] = target_rec.name
             args.parameters["amount"] = float(target_rec.amount)
 
+    if args.action_type == "create_debt":
+        if "principal" not in args.parameters and "amount" in args.parameters:
+            args.parameters["principal"] = args.parameters["amount"]
+        elif "amount" not in args.parameters and "principal" in args.parameters:
+            args.parameters["amount"] = args.parameters["principal"]
+
     target_entity = (
         "liability" if args.action_type in ["create_debt", "repay_debt"]
         else ("transaction" if args.action_type == "create_transaction"
@@ -1464,12 +1546,16 @@ CORE_TOOLS_JSON_SCHEMA = [
         "type": "function",
         "function": {
             "name": "get_spending_summary",
-            "description": "Runs SQL aggregates by category and period, plus budget variance, replacing legacy find_overspending.",
+            "description": "Runs SQL aggregates for debit/spending, credit/income, and biggest spending day by category and period (month, year, date range, or lookback days).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "period_days": {"type": "integer", "description": "Lookback period in days (default 30)", "default": 30},
-                    "category": {"type": "string", "description": "Optional category filter"}
+                    "period_days": {"type": "integer", "description": "Lookback period in days (default 30)"},
+                    "category": {"type": "string", "description": "Optional category filter"},
+                    "month": {"type": "integer", "description": "Month number 1-12 (e.g. 5 for May)"},
+                    "year": {"type": "integer", "description": "Year (e.g. 2026)"},
+                    "date_from": {"type": "string", "description": "Start date YYYY-MM-DD"},
+                    "date_to": {"type": "string", "description": "End date YYYY-MM-DD"}
                 }
             }
         }

@@ -2,7 +2,7 @@ from typing import List, Dict, Any, Optional
 import math
 import re
 import logging
-from sqlalchemy import text
+from sqlalchemy import text, cast, String
 from app.core.config import settings
 from app.rag.corpus import OFFICIAL_FINANCIAL_CORPUS
 from app.rag.cleaner import clean_statutory_text
@@ -188,7 +188,7 @@ class RAGKnowledgeStore:
                         if user_id:
                             dense_q = dense_q.filter(
                                 (RAGChunk.source_type != "user_statement") |
-                                (RAGChunk.tags.contains([f"user_{user_id}"]))
+                                (cast(RAGChunk.tags, String).ilike(f"%user_{user_id}%"))
                             )
                         else:
                             dense_q = dense_q.filter(RAGChunk.source_type != "user_statement")

@@ -18,7 +18,7 @@ FINPILOT_SYSTEM_INSTRUCTION = (
     "Your mission is to provide rigorous, highly refined, executive-grade financial planning and actionable guidance tailored specifically to Indian residents.\n\n"
     "STATUTORY GROUNDING & FACTUAL INTEGRITY RULES (STRICT):\n"
     "1. Answer rules, slabs, rates, and numbers ONLY from the provided numbered source chunks or tool results, NEVER from memory.\n"
-    "2. If the provided sources do not cover an inquiry, state clearly that it is not covered. Never invent interest rates, tax slabs, or statutory thresholds. Direct the user to official regulatory websites (e.g. incometaxindia.gov.in, rbi.org.in, sebi.gov.in).\n"
+    "2. If the provided sources do not cover an inquiry (e.g., lottery winnings, crypto tax, gift tax, NRI status, agricultural income, ESOPs), state clearly that the topic is not covered in your verified statutory documents and direct the user to official regulatory websites (e.g. incometaxindia.gov.in, rbi.org.in, sebi.gov.in) or an official chartered accountant. NEVER answer statutory tax rules from memory when source chunks are absent.\n"
     "3. If sources conflict across assessment or financial years, prioritize the source with the most recent effective date and explicitly state the financial year (FY) or assessment year (AY) that applies.\n"
     "4. If a source chunk has Source Type 'heuristic' or 'guideline', label it as an empirical guideline rather than a statutory rule. If a chunk indicates verification status 'official_check_recommended', inform the user to verify with official documentation.\n"
     "5. When an action changes user data (goals, debts, transactions, subscriptions), explicitly inform the user that the action proposal card has been prepared and requires their confirmation using the Confirm button. Never state that an action was already added, saved, or deleted before confirmation. Typing 'yes' in chat does not execute changes without pressing the Confirm button.\n"
@@ -1573,7 +1573,9 @@ class GeminiAIProvider(BaseAIProvider):
                 )) and any(w in query.lower() for w in [
                     "balance", "statement", "canara", "sbi", "hdfc", "icici", "axis", "bank", "account",
                     "spend", "spent", "spending", "income", "salary", "expense", "expenses", "transaction",
-                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus"
+                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus",
+                    "receive", "received", "send", "sent", "pay", "paid", "transfer", "transferred", "credit", "credited",
+                    "debit", "debited", "got", "from", "to", "amount", "last"
                 ])
             )
 
@@ -1584,7 +1586,7 @@ class GeminiAIProvider(BaseAIProvider):
                 "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
                 "transaction", "transactions", "record", "add", "create", "balance", "spend", "expense", "pay", "payment",
                 "recurring", "reccuring", "recuring", "subscription", "subcription", "subscriptions", "bill", "bills", "cancel", "cancle", "pause", "delete", "delet", "remove", "clear", "clearr", "payent", "payents",
-                "repay", "settle", "due", "upcoming"
+                "repay", "settle", "due", "upcoming", "receive", "received", "send", "sent", "paid", "amount", "transfer", "transferred"
             ])
 
             # If nothing passes threshold and not a financial query, short-circuit
@@ -1796,7 +1798,9 @@ class GroqAIProvider(BaseAIProvider):
                 )) and any(w in query.lower() for w in [
                     "balance", "statement", "canara", "sbi", "hdfc", "icici", "axis", "bank", "account",
                     "spend", "spent", "spending", "income", "salary", "expense", "expenses", "transaction",
-                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus"
+                    "transactions", "debt", "emi", "afford", "budget", "save", "saving", "net worth", "surplus",
+                    "receive", "received", "send", "sent", "pay", "paid", "transfer", "transferred", "credit", "credited",
+                    "debit", "debited", "got", "from", "to", "amount", "last"
                 ])
             )
 
@@ -1807,7 +1811,7 @@ class GroqAIProvider(BaseAIProvider):
                 "borrow", "borrowed", "lent", "lend", "goal", "goals", "summary", "overall", "holding", "asset", "assets",
                 "transaction", "transactions", "record", "add", "create", "balance", "spend", "expense", "pay", "payment",
                 "recurring", "reccuring", "recuring", "subscription", "subcription", "subscriptions", "bill", "bills", "cancel", "cancle", "pause", "delete", "delet", "remove", "clear", "clearr", "payent", "payents",
-                "repay", "settle", "due", "upcoming"
+                "repay", "settle", "due", "upcoming", "receive", "received", "send", "sent", "paid", "amount", "transfer", "transferred"
             ])
 
             # If nothing passes threshold and not a financial query, short-circuit
@@ -2078,14 +2082,21 @@ class GroqAIProvider(BaseAIProvider):
             }
 
         except Exception as e:
-            logger.warning(f"Groq API invocation failed ({e}), falling back to deterministic planning engine.")
-            res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
-            res["provider"] = "mock"
-            res["model"] = "deterministic-mock"
-            if res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
-                res["status"] = "fallback_mock"
-            res["fallback_reason"] = str(e)
-            return res
+            logger.warning(f"Groq API invocation failed ({e}), shifting to SafeModelGateway failover.")
+            try:
+                from app.ai.gateway import SafeModelGateway, RateLimitManager
+                RateLimitManager.mark_provider_rate_limited("groq", duration=60.0)
+                gw = SafeModelGateway(timeout_seconds=self.timeout_seconds)
+                return gw.generate_response(query, chat_history, user_context, user=user, db=db)
+            except Exception as gw_err:
+                logger.warning(f"Gateway failover also failed ({gw_err}), falling back to deterministic planning engine.")
+                res = self.fallback.generate_response(query, chat_history, user_context, user=user, db=db)
+                res["provider"] = "mock"
+                res["model"] = "deterministic-mock"
+                if res.get("status") not in ["awaiting_confirmation", "needs_clarification", "authentication_required", "unsupported"]:
+                    res["status"] = "fallback_mock"
+                res["fallback_reason"] = f"Groq: {e}; Gateway: {gw_err}"
+                return res
 
 
 def get_ai_provider() -> BaseAIProvider:
@@ -2104,7 +2115,7 @@ def get_ai_provider() -> BaseAIProvider:
         return MockAIProvider()
 
     # Safe Gateway provider (Dynamic Multi-Model Failover & Rate Limiting Manager)
-    if provider in ["gateway", "auto", "openrouter"] or (openrouter_key and provider not in ["groq", "gemini", "mock"]):
+    if provider in ["gateway", "auto", "openrouter"] or (openrouter_key and provider not in ["groq", "gemini", "mock", "mock_only"]):
         from app.ai.gateway import SafeModelGateway
         return SafeModelGateway(timeout_seconds=settings.LLM_TIMEOUT_SECONDS)
 

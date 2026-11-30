@@ -40,14 +40,22 @@ class RateLimitManager:
         return f"{provider.lower().strip()}:{model.lower().strip()}"
 
     @classmethod
-    def mark_rate_limited(cls, provider: str, model: str, base_duration: float = 60.0) -> float:
-        """Mark a provider:model as rate limited with exponential backoff."""
+    def mark_provider_rate_limited(cls, provider: str, duration: float = 20.0):
+        """Mark an entire provider as rate-limited (e.g. org-level token limits on Groq)."""
+        key = f"{provider.lower().strip()}:*"
+        cooldown_until = time.time() + min(duration, 30.0)
+        cls._cooldowns[key] = cooldown_until
+        logger.warning(f"⚠️ [RateLimitManager] Entire provider '{provider}' marked in cooldown for {min(duration, 30.0):.1f}s.")
+
+    @classmethod
+    def mark_rate_limited(cls, provider: str, model: str, base_duration: float = 10.0) -> float:
+        """Mark a provider:model as rate limited with brief adaptive backoff."""
         key = cls.get_key(provider, model)
         count = cls._consecutive_429s.get(key, 0) + 1
         cls._consecutive_429s[key] = count
         
-        # Exponential backoff capped at 15 minutes
-        duration = min(base_duration * (2 ** (count - 1)), 900.0)
+        # Adaptive backoff capped at 30 seconds for quick token bucket recovery
+        duration = min(base_duration * count, 30.0)
         cooldown_until = time.time() + duration
         cls._cooldowns[key] = cooldown_until
         
@@ -67,9 +75,13 @@ class RateLimitManager:
     @classmethod
     def is_available(cls, provider: str, model: str) -> bool:
         """Check if provider:model is healthy and outside cooldown."""
+        now = time.time()
+        provider_key = f"{provider.lower().strip()}:*"
+        if now < cls._cooldowns.get(provider_key, 0.0):
+            return False
+
         key = cls.get_key(provider, model)
         expires_at = cls._cooldowns.get(key, 0.0)
-        now = time.time()
         if now < expires_at:
             return False
         # Cooldown expired
@@ -126,7 +138,7 @@ class SafeModelGateway(BaseAIProvider):
         if not gemini_key and (getattr(settings, "LLM_API_KEY", "").startswith("AQ.") or getattr(settings, "LLM_API_KEY", "").startswith("AIza")):
             gemini_key = settings.LLM_API_KEY.strip()
 
-        # 1. OpenRouter (Primary high-performance tool-calling tier)
+        openrouter_candidates = []
         if openrouter_key:
             or_headers = {
                 "Authorization": f"Bearer {openrouter_key}",
@@ -138,11 +150,11 @@ class SafeModelGateway(BaseAIProvider):
             or_primary = getattr(settings, "OPENROUTER_MODEL", "openai/gpt-4o-mini") or "openai/gpt-4o-mini"
             or_fallback = getattr(settings, "OPENROUTER_MODEL_FALLBACK", "meta-llama/llama-3.3-70b-instruct") or "meta-llama/llama-3.3-70b-instruct"
             
-            candidates.append(("openrouter", or_primary, or_url, or_headers))
-            candidates.append(("openrouter", or_fallback, or_url, or_headers))
-            candidates.append(("openrouter", "deepseek/deepseek-chat", or_url, or_headers))
+            openrouter_candidates.append(("openrouter", or_primary, or_url, or_headers))
+            openrouter_candidates.append(("openrouter", or_fallback, or_url, or_headers))
+            openrouter_candidates.append(("openrouter", "deepseek/deepseek-chat", or_url, or_headers))
 
-        # 2. Groq (High-speed LPU inference tier)
+        groq_candidates = []
         if groq_key:
             groq_headers = {
                 "Authorization": f"Bearer {groq_key}",
@@ -152,18 +164,27 @@ class SafeModelGateway(BaseAIProvider):
             groq_primary = getattr(settings, "LLM_MODEL_MAIN", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
             groq_fast = getattr(settings, "LLM_MODEL_FAST", "openai/gpt-oss-20b") or "openai/gpt-oss-20b"
             
-            candidates.append(("groq", groq_primary, groq_url, groq_headers))
-            candidates.append(("groq", groq_fast, groq_url, groq_headers))
+            groq_candidates.append(("groq", groq_primary, groq_url, groq_headers))
+            groq_candidates.append(("groq", groq_fast, groq_url, groq_headers))
 
-        # 3. Google Gemini (Google AI tier via OpenAI-compatible endpoint)
-        if gemini_key:
+        gemini_candidates = []
+        # Note: Gemini 1.5 and 2.0 endpoints are deprecated on v1beta/openai with 404; omit to prevent gateway stalls
+        if False and gemini_key:
             gemini_headers = {
                 "Authorization": f"Bearer {gemini_key}",
                 "Content-Type": "application/json"
             }
             gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-            candidates.append(("gemini", "gemini-3.5-flash-lite", gemini_url, gemini_headers))
-            candidates.append(("gemini", "gemini-3.8-flash", gemini_url, gemini_headers))
+            gemini_candidates.append(("gemini", "gemini-2.5-flash", gemini_url, gemini_headers))
+
+        # Order candidates according to availability and preference
+        pref = getattr(settings, "LLM_PROVIDER", "").lower().strip()
+        if pref == "openrouter":
+            candidates = openrouter_candidates + groq_candidates + gemini_candidates
+        elif pref in ["gemini"]:
+            candidates = gemini_candidates + groq_candidates + openrouter_candidates
+        else: # "groq", "gateway", "auto"
+            candidates = groq_candidates + openrouter_candidates + gemini_candidates
 
         return candidates
 
@@ -214,7 +235,9 @@ class SafeModelGateway(BaseAIProvider):
                 "2. When answering user questions about bank accounts, balances, transactions, debts, tax, or affordability, call the provided tools.\n"
                 "3. Ground all calculations strictly in tool responses or verified context; NEVER invent numbers, rates, or default assumptions.\n"
                 "4. If required user data (such as monthly income or expenses) is missing, ask the user directly to provide it.\n"
-                "5. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
+                "5. If the provided sources do not cover a statutory inquiry (e.g. lottery winnings, crypto, gifts, agricultural income), state that verified statutory documentation was not found and recommend official sources. NEVER answer statutory tax questions from pre-training memory when chunks are absent.\n"
+                "6. Present your final answer in clear, empathetic everyday English using markdown formatting.\n"
+                "7. When citing statutory rules subject to verification or ongoing notification (e.g. reported changes for Bengaluru/Hyderabad/Pune HRA metro status), explicitly state that taxpayers must confirm this in notified Income-tax Rules before relying on it.\n"
             )
 
             # Clean Prompt Architecture: Minimal profile declarations (no raw database dumps)
@@ -252,7 +275,8 @@ class SafeModelGateway(BaseAIProvider):
                 f"{profile_summary}"
                 f"To answer questions regarding bank balances, statement transactions, active debts, recurring bills, tax calculations, or affordability, "
                 f"you MUST call the corresponding tool (get_account_balances, search_transactions, get_debt_and_liabilities, "
-                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action)."
+                f"get_recurring_commitments, calculate_tax, calculate_fire_plan, run_affordability, or propose_financial_action).\n"
+                f"When answering from statement transactions, always explicitly state the statement coverage date (e.g. 'statement covers transactions through 21 Sep 2026').\n"
             )
 
             date_context = (
@@ -338,31 +362,60 @@ class SafeModelGateway(BaseAIProvider):
                                     "content": json.dumps(tool_res)
                                 })
 
-                            # Follow-up completion with tool results
-                            follow_payload = {
-                                "model": model_name,
-                                "messages": messages,
-                                "temperature": 0.1,
-                                "max_tokens": 2048
-                            }
-                            try:
-                                with httpx.Client(timeout=self.timeout_seconds) as client:
-                                    r2 = client.post(endpoint_url, headers=headers, json=follow_payload)
-                                if r2.status_code == 200:
-                                    resp_text = r2.json()["choices"][0]["message"]["content"]
-                                    if last_tool_res and last_tool_res.get("status") == "unauthenticated":
-                                        resp_text = (
-                                            "🔐 **Sign-In Required**\n\n"
-                                            "To record financial goals, track debts, or manage subscriptions in FinPilot, "
-                                            "you need to be signed in to your account.\n\n"
-                                            "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
-                                            "to save this goal to your account."
+                            # Prepare lightweight messages for synthesis (strip huge statutory chunks since tool result provides the truth)
+                            follow_messages = []
+                            for m in messages:
+                                if m.get("role") == "system":
+                                    follow_messages.append({
+                                        "role": "system",
+                                        "content": FINPILOT_SYSTEM_INSTRUCTION + date_context + (
+                                            "\nSynthesize a clear, accurate, and conversational answer for the user based strictly on the verified tool execution results. "
+                                            "State exact amounts, dates, and breakdown names without rounding unless requested."
                                         )
-                                    used_provider = provider
-                                    used_model = model_name
-                                    break
-                            except Exception as ex2:
-                                logger.warning(f"Follow-up request failed on {provider}:{model_name}: {ex2}")
+                                    })
+                                else:
+                                    follow_messages.append(m)
+
+                            # Second turn: Send tool results back to LLM to synthesize user-friendly response.
+                            # If the primary model hits 429 during follow-up, shift follow-up to other available candidates.
+                            follow_candidates = [(provider, model_name, endpoint_url, headers)] + [
+                                c for c in candidates if (c[0] != provider or c[1] != model_name) and RateLimitManager.is_available(c[0], c[1])
+                            ]
+                            follow_success = False
+                            for f_prov, f_mod, f_url, f_head in follow_candidates:
+                                f_payload = {
+                                    "model": f_mod,
+                                    "messages": follow_messages,
+                                    "temperature": 0.1,
+                                    "max_tokens": 1024
+                                }
+                                try:
+                                    with httpx.Client(timeout=self.timeout_seconds) as client:
+                                        r2 = client.post(f_url, headers=f_head, json=f_payload)
+                                    if r2.status_code == 200:
+                                        resp_text = r2.json()["choices"][0]["message"]["content"]
+                                        if last_tool_res and last_tool_res.get("status") == "unauthenticated":
+                                            resp_text = (
+                                                "🔐 **Sign-In Required**\n\n"
+                                                "To record financial goals, track debts, or manage subscriptions in FinPilot, "
+                                                "you need to be signed in to your account.\n\n"
+                                                "Please click **Sign In** at the top right (or use **Quick Demo Sign In (1-Click)**) "
+                                                "to save this goal to your account."
+                                            )
+                                        used_provider = f_prov
+                                        used_model = f_mod
+                                        follow_success = True
+                                        break
+                                    elif r2.status_code == 429:
+                                        RateLimitManager.mark_rate_limited(f_prov, f_mod, base_duration=10.0)
+                                        logger.warning(f"Follow-up 429 on {f_prov}:{f_mod}. Shifting follow-up to next model...")
+                                    else:
+                                        logger.warning(f"Follow-up HTTP {r2.status_code} on {f_prov}:{f_mod}: {r2.text[:120]}")
+                                except Exception as ex2:
+                                    logger.warning(f"Follow-up request failed on {f_prov}:{f_mod}: {ex2}")
+
+                            if follow_success:
+                                break
 
                             if tool_invocations:
                                 used_provider = provider
@@ -391,13 +444,19 @@ class SafeModelGateway(BaseAIProvider):
                             used_model = model_name
                             break
 
+                    elif r.status_code == 402:
+                        RateLimitManager.mark_provider_rate_limited(provider, duration=3600.0)
+                        logger.warning(f"402 Payment Required on {provider}:{model_name}. Marking {provider} in cooldown for 1 hour.")
+                        last_err = Exception(f"Payment Required on {provider}:{model_name}")
+                        continue
                     elif r.status_code == 429:
-                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=60.0)
-                        logger.warning(f"429 Rate Limit on {provider}:{model_name}. Shifting to next candidate...")
+                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=10.0)
+                        logger.warning(f"429 Rate Limit on {provider}:{model_name}: {r.text[:120]}. Shifting to next candidate...")
                         last_err = Exception(f"Rate limit on {provider}:{model_name}")
+                        time.sleep(1.0)
                         continue
                     elif r.status_code in [400, 404, 500, 502, 503, 504]:
-                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=30.0)
+                        RateLimitManager.mark_rate_limited(provider, model_name, base_duration=10.0)
                         logger.warning(f"HTTP {r.status_code} on {provider}:{model_name}: {r.text[:120]}. Shifting model...")
                         last_err = Exception(f"HTTP {r.status_code} on {provider}:{model_name}")
                         continue
