@@ -658,3 +658,152 @@ def test_task4_agent_loop_stops_at_step_limit_on_repeated_calls(monkeypatch):
 
 
 
+
+
+
+def test_task6_exact_confirm_text_and_no_invented_amounts(monkeypatch):
+    from app.ai.adapter import GroqAIProvider
+    from app.ai.tools_registry import execute_core_tool
+    import httpx
+    import json
+    from unittest.mock import MagicMock
+
+    provider = GroqAIProvider(api_key="test-key", model_name="test-model")
+
+    # 1. Proposing a goal without amount must ask for it and not invent default amounts
+    mock_user = MagicMock()
+    mock_user.id = 1
+    mock_db = MagicMock()
+    missing_amt_res = execute_core_tool(
+        "propose_write",
+        {"action_type": "create_savings_goal", "parameters": {"name": "Vacation"}},
+        user=mock_user,
+        db=mock_db
+    )
+    assert missing_amt_res.get("status") == "validation_failed"
+    assert "amount" in (missing_amt_res.get("message", "") + missing_amt_res.get("error", "")).lower()
+
+    # 2. When an action is staged, the reply content must be EXACTLY the required text
+    class DummyResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.headers = {}
+        def json(self):
+            return self._data
+
+    step = 0
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        nonlocal step
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        step += 1
+        if step == 1:
+            return DummyResp(200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "tc_prop",
+                            "type": "function",
+                            "function": {
+                                "name": "propose_write",
+                                "arguments": json.dumps({
+                                    "action_type": "create_savings_goal",
+                                    "parameters": {"name": "Emergency Fund", "target_amount": 150000}
+                                })
+                            }
+                        }]
+                    }
+                }]
+            })
+        return DummyResp(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Here is your staged action preview."
+                }
+            }]
+        })
+
+    # Mock ActionPlanner so it returns a valid pending object
+    mock_pending = MagicMock()
+    mock_pending.id = "act-123"
+    mock_pending.action_type = "create_savings_goal"
+    mock_pending.target_entity = "goal"
+    mock_pending.parameters = {"name": "Emergency Fund", "target_amount": 150000}
+    mock_pending.preview = {"title": "Emergency Fund", "items": []}
+    mock_pending.expires_at.isoformat.return_value = "2026-12-31T00:00:00"
+
+    from app.ai.action_service import ActionPlanner
+    monkeypatch.setattr(ActionPlanner, "create_pending_action", lambda **kwargs: mock_pending)
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+
+    res = provider.generate_response("Save 150000 for emergency fund", user=mock_user, db=mock_db)
+    expected_text = "I've prepared this change. Press Confirm on the card to save it, or Cancel to discard it. Nothing is saved until you press Confirm."
+    assert res["content"] == expected_text
+
+
+def test_task7_queries_reach_tools_without_keyword_gate(monkeypatch):
+    from app.ai.adapter import GroqAIProvider
+    import httpx
+    import json
+
+    provider = GroqAIProvider(api_key="test-key", model_name="test-model")
+    sent_prompts = []
+
+    class DummyResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.headers = {}
+        def json(self):
+            return self._data
+
+    orig_post = httpx.Client.post
+    def mock_post(self, url, *args, **kwargs):
+        if "groq.com" not in str(url):
+            return orig_post(self, url, *args, **kwargs)
+        payload = kwargs.get("json", {})
+        sent_prompts.append(payload.get("messages", [])[-1]["content"])
+        return DummyResp(200, {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "tc_search",
+                        "type": "function",
+                        "function": {
+                            "name": "search_transactions",
+                            "arguments": json.dumps({"query": "Rishi"})
+                        }
+                    }]
+                }
+            }]
+        })
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+
+    # 1. 'got money from Rishi last week' reaches provider and tools
+    res1 = provider.generate_response("got money from Rishi last week")
+    assert any("Rishi" in p for p in sent_prompts)
+    assert any(inv.get("tool") == "search_transactions" for inv in res1.get("tool_invocations", []))
+
+    # 2. 'what did Rishi send me' reaches provider and tools
+    sent_prompts.clear()
+    res2 = provider.generate_response("what did Rishi send me")
+    assert any("Rishi" in p for p in sent_prompts)
+    assert any(inv.get("tool") == "search_transactions" for inv in res2.get("tool_invocations", []))
+
+
+def test_task8_get_ai_provider_refuses_gemini(monkeypatch):
+    import pytest
+    from app.ai.adapter import get_ai_provider
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini")
+    with pytest.raises(ValueError, match="GeminiAIProvider is deprecated and refused by get_ai_provider policy"):
+        get_ai_provider()

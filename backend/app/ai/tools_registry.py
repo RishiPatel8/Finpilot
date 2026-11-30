@@ -139,6 +139,19 @@ class GetSpendingSummaryArgs(BaseModel):
     year: Optional[int] = Field(None, description="Year (e.g. 2026)")
 
 
+class RunLoanCalculatorArgs(BaseModel):
+    principal: float = Field(..., gt=0, description="Total loan amount (principal) in INR")
+    annual_interest_rate_pct: float = Field(..., ge=0, description="Annual interest rate in percent (e.g. 8.5 for 8.5%)")
+    tenure_months: int = Field(..., gt=0, description="Loan duration in months (e.g. 60 for 5 years, 240 for 20 years)")
+
+
+class RunGrowthCalculatorArgs(BaseModel):
+    monthly_sip: Optional[float] = Field(0.0, ge=0, description="Monthly SIP investment in INR")
+    initial_lumpsum: Optional[float] = Field(0.0, ge=0, description="Initial one-time investment in INR")
+    expected_annual_return_pct: Optional[float] = Field(12.0, ge=0, description="Expected annual compound return rate in percentage (e.g. 12.0)")
+    tenure_years: int = Field(..., gt=0, description="Investment horizon in years")
+
+
 # Backward-compatible input models for existing callers
 class GetAccountBalancesArgs(BaseModel):
     bank_name: Optional[str] = Field(None, description="Optional bank name filter (e.g. 'Canara Bank', 'SBI', 'HDFC')")
@@ -1307,11 +1320,46 @@ def propose_financial_action_handler(args: ProposeFinancialActionArgs, user: Opt
             args.parameters["name"] = target_rec.name
             args.parameters["amount"] = float(target_rec.amount)
 
+    if args.action_type in ["create_savings_goal", "create_goal"]:
+        amt = args.parameters.get("target_amount") or args.parameters.get("amount")
+        if amt is None or float(amt) <= 0:
+            return {
+                "status": "validation_failed",
+                "error": "missing_amount",
+                "message": "Please specify the target amount for this savings goal."
+            }
+        args.parameters["target_amount"] = float(amt)
+
     if args.action_type == "create_debt":
-        if "principal" not in args.parameters and "amount" in args.parameters:
-            args.parameters["principal"] = args.parameters["amount"]
-        elif "amount" not in args.parameters and "principal" in args.parameters:
-            args.parameters["amount"] = args.parameters["principal"]
+        amt = args.parameters.get("principal") or args.parameters.get("amount")
+        if amt is None or float(amt) <= 0:
+            return {
+                "status": "validation_failed",
+                "error": "missing_amount",
+                "message": "Please specify the debt or loan amount."
+            }
+        args.parameters["principal"] = float(amt)
+        args.parameters["amount"] = float(amt)
+
+    if args.action_type == "create_transaction":
+        amt = args.parameters.get("amount")
+        if amt is None or float(amt) <= 0:
+            return {
+                "status": "validation_failed",
+                "error": "missing_amount",
+                "message": "Please specify the transaction amount."
+            }
+        args.parameters["amount"] = float(amt)
+
+    if args.action_type in ["create_recurring_commitment", "create_recurring"]:
+        amt = args.parameters.get("amount")
+        if amt is None or float(amt) <= 0:
+            return {
+                "status": "validation_failed",
+                "error": "missing_amount",
+                "message": "Please specify the recurring amount."
+            }
+        args.parameters["amount"] = float(amt)
 
     target_entity = (
         "liability" if args.action_type in ["create_debt", "repay_debt"]
@@ -1349,12 +1397,66 @@ def propose_financial_action_handler(args: ProposeFinancialActionArgs, user: Opt
     }
 
 
+def run_loan_calculator_handler(args: RunLoanCalculatorArgs, user: Optional[User], db: Session) -> Dict[str, Any]:
+    P = float(args.principal)
+    annual_rate = float(args.annual_interest_rate_pct)
+    n = int(args.tenure_months)
+    r = (annual_rate / 100.0) / 12.0
+    if r == 0:
+        emi = P / n
+    else:
+        emi = P * r * ((1 + r) ** n) / (((1 + r) ** n) - 1)
+    total_payment = emi * n
+    total_interest = total_payment - P
+    return {
+        "status": "success",
+        "principal": round(P, 2),
+        "annual_interest_rate_pct": annual_rate,
+        "tenure_months": n,
+        "tenure_years": round(n / 12.0, 1),
+        "monthly_emi": round(emi, 2),
+        "total_interest_payable": round(total_interest, 2),
+        "total_payment": round(total_payment, 2)
+    }
+
+
+def run_growth_calculator_handler(args: RunGrowthCalculatorArgs, user: Optional[User], db: Session) -> Dict[str, Any]:
+    P = float(args.initial_lumpsum or 0.0)
+    sip = float(args.monthly_sip or 0.0)
+    r_annual = float(args.expected_annual_return_pct or 12.0)
+    t = int(args.tenure_years)
+    months = t * 12
+    r_monthly = (r_annual / 100.0) / 12.0
+
+    fv_lumpsum = P * ((1 + (r_annual / 100.0)) ** t) if P > 0 else 0.0
+    if sip > 0 and r_monthly > 0:
+        fv_sip = sip * (((1 + r_monthly) ** months - 1) / r_monthly) * (1 + r_monthly)
+    elif sip > 0:
+        fv_sip = sip * months
+    else:
+        fv_sip = 0.0
+
+    total_future_value = fv_lumpsum + fv_sip
+    total_invested = P + (sip * months)
+    wealth_gain = total_future_value - total_invested
+    return {
+        "status": "success",
+        "initial_lumpsum": round(P, 2),
+        "monthly_sip": round(sip, 2),
+        "tenure_years": t,
+        "expected_annual_return_pct": r_annual,
+        "total_amount_invested": round(total_invested, 2),
+        "estimated_wealth_gain": round(wealth_gain, 2),
+        "total_future_value": round(total_future_value, 2)
+    }
+
+
 # =====================================================================
 # 3. Standard Tools Dispatch Registry & Declarations
 # =====================================================================
 
 CORE_TOOLS_DISPATCH = {
-    # 8 Primary Tools + Spending Summary (Consolidated Suite)
+    # Primary Tools (Consolidated Suite)
     "search_transactions": search_transactions_handler,
     "search_knowledge_base": search_knowledge_base_handler,
     "get_financial_snapshot": get_financial_snapshot_handler,
@@ -1364,6 +1466,8 @@ CORE_TOOLS_DISPATCH = {
     "run_debt_payoff": run_debt_payoff_handler,
     "run_fire_projection": run_fire_projection_handler,
     "get_spending_summary": get_spending_summary_handler,
+    "run_loan_calculator": run_loan_calculator_handler,
+    "run_growth_calculator": run_growth_calculator_handler,
 
     # Backward-compatible aliases for existing tests & frontends
     "get_account_balances": get_account_balances_handler,
@@ -1614,6 +1718,39 @@ CORE_TOOLS_JSON_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "run_loan_calculator",
+            "description": "Calculates monthly loan EMI, total interest payable, and total loan payment given principal, rate, and tenure.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "principal": {"type": "number", "description": "Loan principal amount in INR"},
+                    "annual_interest_rate_pct": {"type": "number", "description": "Annual interest rate percentage (e.g. 8.5)"},
+                    "tenure_months": {"type": "integer", "description": "Tenure in months (e.g. 240 for 20 years)"}
+                },
+                "required": ["principal", "annual_interest_rate_pct", "tenure_months"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_growth_calculator",
+            "description": "Calculates future compound growth and wealth gain from monthly SIP and/or initial lumpsum investments.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "monthly_sip": {"type": "number", "description": "Monthly SIP amount in INR (default 0)"},
+                    "initial_lumpsum": {"type": "number", "description": "Initial lumpsum investment in INR (default 0)"},
+                    "expected_annual_return_pct": {"type": "number", "description": "Expected annual return percentage (default 12.0)"},
+                    "tenure_years": {"type": "integer", "description": "Investment horizon in years"}
+                },
+                "required": ["tenure_years"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "propose_financial_action",
             "description": "Proposes creating, updating, pausing, clearing, or deleting a financial record with an interactive confirmation card.",
             "parameters": {
@@ -1654,6 +1791,8 @@ def execute_core_tool(
         "run_debt_payoff": RunDebtPayoffArgs,
         "run_fire_projection": RunFireProjectionArgs,
         "get_spending_summary": GetSpendingSummaryArgs,
+        "run_loan_calculator": RunLoanCalculatorArgs,
+        "run_growth_calculator": RunGrowthCalculatorArgs,
 
         # Legacy aliases
         "get_account_balances": GetAccountBalancesArgs,
