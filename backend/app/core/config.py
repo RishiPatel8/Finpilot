@@ -84,13 +84,13 @@ class Settings(BaseSettings):
     BANK_FINVU_WEB_URL: str = "https://web-uat.finvu.in"
     BANK_FINVU_PUBLIC_KEY: str = ""
     BANK_WEBHOOK_SECRET: str = ""
-    BANK_REDIRECT_URL: str = "https://confidingly-ketonic-evelina.ngrok-free.dev/bank/consent/callback"
+    BANK_REDIRECT_URL: str = ""
 
     # Telegram Bot Integration
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_BOT_USERNAME: str = "my_finpilotcfo_bot"
     TELEGRAM_WEBHOOK_SECRET: str = ""
-    TELEGRAM_WEBHOOK_URL: str = "https://finpilot-zs9v.onrender.com/api/v1/telegram/webhook"
+    TELEGRAM_WEBHOOK_URL: str = ""
     TELEGRAM_POLLING_MODE: bool = False
 
     _backend_dir = Path(__file__).resolve().parent.parent.parent
