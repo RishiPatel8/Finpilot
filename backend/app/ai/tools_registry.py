@@ -342,6 +342,7 @@ def search_transactions_handler(args: SearchTransactionsArgs, user: Optional[Use
 
     # Ambiguous counterparty detection & breakdown
     cp_breakdown = []
+    cp_groups = []
     if args.counterparty:
         name_expr = func.coalesce(Transaction.counterparty_norm, Transaction.counterparty_raw, Transaction.description)
         cp_groups = (
