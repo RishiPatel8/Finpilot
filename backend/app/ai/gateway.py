@@ -19,6 +19,7 @@ from app.ai.adapter import (
     MockAIProvider,
     KnowledgeRetriever,
     FINPILOT_SYSTEM_INSTRUCTION,
+    NOT_FOUND_TEMPLATE,
     format_sources_for_prompt
 )
 
@@ -219,9 +220,9 @@ class SafeModelGateway(BaseAIProvider):
 
         try:
             # 1. Statutory Ground Truth Retrieval (RAG)
-            user_id = user_context.get("user_id") if user_context else None
             rag_top_k = getattr(settings, "RAG_TOP_K", 4)
-            retrieved_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=user_id)
+            raw_docs = KnowledgeRetriever.search(query, top_k=rag_top_k, use_reranker=True, user_id=None)
+            retrieved_docs = [d for d in raw_docs if d.get("score", 0.0) >= 0.35]
 
             sources_text = format_sources_for_prompt(retrieved_docs)
 
@@ -361,6 +362,27 @@ class SafeModelGateway(BaseAIProvider):
                                     "content": json.dumps(tool_res)
                                 })
 
+                            # Task 3 wrapper guarantee: if search_knowledge_base was called and found: False, and no other tool answered
+                            kb_invs = [inv for inv in tool_invocations if inv.get("tool") == "search_knowledge_base"]
+                            other_invs = [inv for inv in tool_invocations if inv.get("tool") != "search_knowledge_base"]
+                            if kb_invs and not other_invs:
+                                kb_not_found = any(
+                                    isinstance(last_tool_res, dict) and not last_tool_res.get("found", True)
+                                    for _ in [1]
+                                )
+                                if kb_not_found or (isinstance(last_tool_res, dict) and not last_tool_res.get("chunks")):
+                                    return {
+                                        "content": NOT_FOUND_TEMPLATE,
+                                        "citations": [],
+                                        "tool_invocations": tool_invocations,
+                                        "pending_action": None,
+                                        "provider": provider,
+                                        "model": model_name,
+                                        "status": "not_found",
+                                        "found": False,
+                                        "used": []
+                                    }
+
                             # Prepare lightweight messages for synthesis (strip huge statutory chunks since tool result provides the truth)
                             follow_messages = []
                             for m in messages:
@@ -489,14 +511,34 @@ class SafeModelGateway(BaseAIProvider):
                     "Nothing is saved until you press Confirm."
                 )
 
-            # 5. Extract Citations (Cite ONLY chunks actually referenced and used)
+            # 5. Extract Citations & Strict Grounding Check
             citations = []
             not_covered_phrases = [
                 "not covered", "does not cover", "do not cover", "not found", "no verified statutory",
                 "no official statutory", "not present in our verified", "not in our verified",
-                "not currently contain documentation", "outside the scope"
+                "not currently contain documentation", "outside the scope", "not covered in detail",
+                "cannot find official", "could not find official"
             ]
             is_miss_or_uncovered = any(p in final_answer.lower() for p in not_covered_phrases)
+
+            # Strict RAG requirement: If topic is not in corpus (or model flags it uncovered) and no user tools called,
+            # never allow pre-trained memory explanations to be returned.
+            if (not retrieved_docs or is_miss_or_uncovered) and not tool_invocations:
+                q_clean = query.lower().strip()
+                is_greeting = any(w in q_clean for w in ["hi", "hello", "hey", "who are you", "what can you do"]) and len(q_clean.split()) <= 6
+                if not is_greeting:
+                    return {
+                        "content": NOT_FOUND_TEMPLATE,
+                        "citations": [],
+                        "tool_invocations": [],
+                        "pending_action": None,
+                        "provider": used_provider,
+                        "model": used_model,
+                        "status": "not_found",
+                        "found": False,
+                        "used": []
+                    }
+
             if retrieved_docs and not is_miss_or_uncovered:
                 citations = [f"{d['title']} ({d['citation']})" for d in retrieved_docs]
             else:

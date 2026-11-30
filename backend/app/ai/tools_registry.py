@@ -451,7 +451,7 @@ def search_knowledge_base_handler(args: SearchKnowledgeBaseArgs, user: Optional[
     # Filter out low-score chunks and strictly exclude user_statement chunks
     valid_chunks = [
         c for c in results
-        if c.get("score", 0.0) >= 0.15 and c.get("source_type") != "user_statement"
+        if c.get("score", 0.0) >= 0.35 and c.get("source_type") != "user_statement"
     ]
     if not valid_chunks:
         return {
